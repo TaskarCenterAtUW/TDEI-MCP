@@ -39,7 +39,7 @@ export const TOOL_ROUTING: readonly ToolRoute[] = [
   },
   {
     tool: "tdei_list_jobs",
-    use: "jobs and their progress: recent uploads, upload history, validation status, failed jobs",
+    use: "jobs and their progress: recent uploads, upload history, validation status, failed jobs, single-job status by jobId plus project group",
   },
   { tool: "tdei_list_versions", use: "supported OSW/Flex/Pathways data-standard versions" },
   { tool: "tdei_get_metrics", use: "data, service or system metrics" },
