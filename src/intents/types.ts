@@ -139,7 +139,8 @@ export interface FindDatasetsData {
   /**
    * System-wide dataset counts from the data-metrics endpoint. Present only for an
    * unfiltered listing (whole-world bbox, status All, no other filters), where the
-   * metrics numbers ARE the match total; `byType` holds just the requested type when
+   * metrics numbers ARE the match total, and only when the API sent no X-Total-Count
+   * (the exact header total is preferred and the metrics call is skipped); `byType` holds just the requested type when
    * a data type filter is set.
    */
   systemTotals?: {

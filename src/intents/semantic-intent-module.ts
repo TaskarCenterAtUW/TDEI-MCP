@@ -676,7 +676,8 @@ export class SemanticIntentModule {
         cutoffMs === undefined &&
         Object.keys(extraApiFilters).length === 0 &&
         !input.place?.trim();
-      if (!getMetrics || !unfiltered) return undefined;
+      // The API's exact X-Total-Count always wins: the metrics call is only a fallback for when it is absent.
+      if (!getMetrics || !unfiltered || firstPageTotal !== undefined) return undefined;
       try {
         const all = readDatasetTotalsByType(
           await getMetrics.call(this.dependencies.operations, { scope: "data" }, context),

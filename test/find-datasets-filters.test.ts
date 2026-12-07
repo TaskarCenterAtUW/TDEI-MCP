@@ -356,13 +356,14 @@ test("an unfiltered world listing adds system totals from the data metrics", asy
   assert.deepEqual(result.data.pagination, { page: 1, pageSize: 50, returned: 50, total: 5918, hasMore: true });
 });
 
-test("the API's exact total wins over the metrics total", async () => {
-  const { module } = metricsHarness({ total: 5900 });
+test("the API's exact total is preferred: the metrics endpoint is not called", async () => {
+  const { module, metricsCalls } = metricsHarness({ total: 5900 });
   const result = await module.findDatasets({ bbox: WORLD, limit: 50 });
   assert.equal(result.status, "complete");
   if (result.status !== "complete") return;
   assert.equal(result.data.pagination.total, 5900);
-  assert.equal(result.data.systemTotals?.total, 5918);
+  assert.equal(result.data.systemTotals, undefined);
+  assert.equal(metricsCalls(), 0);
 });
 
 test("a data type filter uses that type's metrics total", async () => {
