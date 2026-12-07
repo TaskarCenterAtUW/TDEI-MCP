@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import test from "node:test";
 
 import { resolveTarget } from "../src/cli/targets.js";
@@ -63,4 +64,39 @@ test("an unreachable server exits 5", async () => {
   await handle.close();
   const result = await cli(["tools", "list", "--env", "dev"], { url: handle.url });
   assert.deepEqual([result.code, result.stdout], [5, ""]);
+});
+
+test("the CLI never opens the standalone GET stream a gateway may leave hanging", async () => {
+  const sockets = new Set<import("node:net").Socket>();
+  let gets = 0;
+  const server = createServer((request, response) => {
+    if (request.method === "GET") {
+      gets += 1; // held open, like the deployed gateway
+      return;
+    }
+    let body = "";
+    request.on("data", (chunk) => (body += String(chunk)));
+    request.on("end", () => {
+      const message = JSON.parse(body) as { id?: number; method: string };
+      if (message.id === undefined) return void response.writeHead(202).end();
+      const result =
+        message.method === "initialize"
+          ? { protocolVersion: "2025-11-25", capabilities: { tools: {} }, serverInfo: { name: "fake", version: "0" } }
+          : { tools: [{ name: "tdei_x", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] };
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+    });
+  });
+  server.on("connection", (socket) => sockets.add(socket));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as { port: number };
+    const listed = await cli(["tools", "list", "--env", "dev"], { url: `http://127.0.0.1:${port}` });
+    assert.equal(listed.code, 0, listed.stderr);
+    assert.equal(gets, 0);
+    assert.deepEqual(JSON.parse(listed.stdout), [{ name: "tdei_x", description: "", readOnly: true }]);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
 });
