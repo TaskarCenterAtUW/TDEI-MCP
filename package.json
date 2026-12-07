@@ -9,6 +9,7 @@
   },
   "bin": {
     "tdei-mcp": "dist/index.js",
+    "tdei": "dist/cli/main.js",
     "tdei-mcp-init": "dist/init.js",
     "tdei-mcp-multi": "dist/multi-serve.js"
   },
@@ -35,7 +36,7 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "pnpm@12.21.0",
+  "packageManager": "pnpm@12.26.0",
   "scripts": {
     "dev": "tsx src/index.ts",
     "dev:multi": "tsx src/multi-serve.ts",
@@ -74,11 +75,11 @@
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "husky": "^9.1.7",
-    "knip": "^6.45.1",
-    "oxlint": "1.93.0",
-    "prettier": "^3.10.1",
+    "knip": "^6.53.0",
+    "oxlint": "1.96.0",
+    "prettier": "^3.10.2",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

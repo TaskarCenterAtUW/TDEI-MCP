@@ -132,9 +132,21 @@ export interface FindDatasetsData {
    * clients never spend a wasted request on an exact-multiple total).
    * Project-group/service scans report the display window over every match
    * with an exact total. `total` is present only when the module knows the
-   * exact count; the core list APIs return bare arrays with no total.
+   * exact count: the scan paths count every match, and single-page searches
+   * read the API's X-Total-Count header (absent when the API does not send it).
    */
   pagination: PaginationBlock;
+  /**
+   * System-wide dataset counts from the data-metrics endpoint. Present only for an
+   * unfiltered listing (whole-world bbox, status All, no other filters), where the
+   * metrics numbers ARE the match total; `byType` holds just the requested type when
+   * a data type filter is set.
+   */
+  systemTotals?: {
+    total: number;
+    byType: Partial<Record<DataType, number>>;
+    source: "data-metrics";
+  };
   /** Present when the search scanned beyond the first page (latestPerName). */
   scan?: {
     pagesRead: number;

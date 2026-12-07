@@ -228,3 +228,173 @@ test("HTTP adapter maps the new filters to snake_case query params", async () =>
   assert.equal(params.get("county"), "King");
   assert.equal(params.get("region"), "WA");
 });
+
+test("a single-page search reports the API's exact total and skips the lookahead", async () => {
+  const calls: Array<Record<string, unknown>> = [];
+  const operations: TdeiOperations = {
+    async searchDatasets() {
+      throw new Error("the paged search must be preferred when the adapter offers it");
+    },
+    async searchDatasetsPage(input) {
+      calls.push(input as unknown as Record<string, unknown>);
+      return { records: fullPage("D", FRESH), total: 5918 };
+    },
+    async listServices() {
+      return [];
+    },
+    async listProjectGroups() {
+      return [];
+    },
+    async listJobs() {
+      return [];
+    },
+  };
+  const places: PlaceResolver = {
+    async forwardGeocode() {
+      return [];
+    },
+  };
+  const module = new SemanticIntentModule({ operations, places });
+  const result = await module.findDatasets({ place: "Seattle", limit: 50 });
+
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.deepEqual(result.data.pagination, { page: 1, pageSize: 50, returned: 50, total: 5918, hasMore: true });
+  assert.equal(calls.length, 1, "no page-2 lookahead when the total is known");
+});
+
+test("a total no larger than the page makes hasMore false", async () => {
+  const operations: TdeiOperations = {
+    async searchDatasets() {
+      return [];
+    },
+    async searchDatasetsPage() {
+      return { records: fullPage("D", FRESH, 3), total: 3 };
+    },
+    async listServices() {
+      return [];
+    },
+    async listProjectGroups() {
+      return [];
+    },
+    async listJobs() {
+      return [];
+    },
+  };
+  const module = new SemanticIntentModule({
+    operations,
+    places: {
+      async forwardGeocode() {
+        return [];
+      },
+    },
+  });
+  const result = await module.findDatasets({ place: "Seattle", limit: 50 });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.deepEqual(result.data.pagination, { page: 1, pageSize: 50, returned: 3, total: 3, hasMore: false });
+});
+
+const METRICS = {
+  dataMetrics: {
+    datasetByType: {
+      osw: { totalDatasets: 2996 },
+      flex: { totalDatasets: 1543 },
+      pathways: { totalDatasets: 1379 },
+    },
+  },
+};
+
+function metricsHarness(options: { total?: number; metrics?: unknown | Error }) {
+  let metricsCalls = 0;
+  const operations: TdeiOperations = {
+    async searchDatasets() {
+      return [];
+    },
+    async searchDatasetsPage() {
+      return { records: fullPage("D", FRESH), ...(options.total !== undefined ? { total: options.total } : {}) };
+    },
+    async getMetrics() {
+      metricsCalls += 1;
+      if (options.metrics instanceof Error) throw options.metrics;
+      return options.metrics ?? METRICS;
+    },
+    async listServices() {
+      return [];
+    },
+    async listProjectGroups() {
+      return [];
+    },
+    async listJobs() {
+      return [];
+    },
+  };
+  const module = new SemanticIntentModule({
+    operations,
+    places: {
+      async forwardGeocode() {
+        return [];
+      },
+    },
+  });
+  return { module, metricsCalls: () => metricsCalls };
+}
+
+const WORLD = [-180, -90, 180, 90];
+
+test("an unfiltered world listing adds system totals from the data metrics", async () => {
+  const { module } = metricsHarness({});
+  const result = await module.findDatasets({ bbox: WORLD, limit: 50 });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.deepEqual(result.data.systemTotals, {
+    total: 5918,
+    byType: { osw: 2996, flex: 1543, pathways: 1379 },
+    source: "data-metrics",
+  });
+  // No X-Total-Count from the API: the metrics total stands in for it.
+  assert.deepEqual(result.data.pagination, { page: 1, pageSize: 50, returned: 50, total: 5918, hasMore: true });
+});
+
+test("the API's exact total wins over the metrics total", async () => {
+  const { module } = metricsHarness({ total: 5900 });
+  const result = await module.findDatasets({ bbox: WORLD, limit: 50 });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.equal(result.data.pagination.total, 5900);
+  assert.equal(result.data.systemTotals?.total, 5918);
+});
+
+test("a data type filter uses that type's metrics total", async () => {
+  const { module } = metricsHarness({});
+  const result = await module.findDatasets({ bbox: WORLD, dataType: "flex", limit: 50 });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.equal(result.data.pagination.total, 1543);
+  assert.deepEqual(result.data.systemTotals?.byType, { flex: 1543 });
+});
+
+test("filtered or non-world searches never claim system totals", async () => {
+  for (const input of [
+    { bbox: [-122.4, 47.4, -122.2, 47.7], limit: 50 },
+    { bbox: WORLD, status: "Publish" as const, limit: 50 },
+    { bbox: WORLD, version: "1.0", limit: 50 },
+  ]) {
+    const { module, metricsCalls } = metricsHarness({});
+    const result = await module.findDatasets(input);
+    assert.equal(result.status, "complete");
+    if (result.status !== "complete") return;
+    assert.equal(result.data.systemTotals, undefined);
+    assert.equal(result.data.pagination.total, undefined);
+    assert.equal(metricsCalls(), 0);
+  }
+});
+
+test("a failing metrics call never breaks the dataset list", async () => {
+  const { module } = metricsHarness({ metrics: new Error("metrics down") });
+  const result = await module.findDatasets({ bbox: WORLD, limit: 50 });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.equal(result.data.systemTotals, undefined);
+  assert.equal(result.data.matches.length, 50);
+});

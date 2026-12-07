@@ -30,6 +30,8 @@ export interface OpenApiToolDefinition {
   description?: string;
   inputSchema: JsonObject;
   tags?: string[];
+  /** True for GET operations. */
+  readOnly?: boolean;
 }
 
 interface OpenApiParameter extends JsonObject {
@@ -599,6 +601,7 @@ export class OpenApiMcpClient {
           ...(description ? { description } : {}),
           inputSchema: compiled.schema,
           ...(tags.length > 0 ? { tags: [...tags] } : {}),
+          ...(method === "get" ? { readOnly: true } : {}),
         });
         rawIdByName.set(name, operation.operationId);
         operations.set(name, {

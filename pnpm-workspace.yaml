@@ -10,5 +10,6 @@ minimumReleaseAgeExclude:
 # Patch known-moderate transitive vulns (both live only in the stryker-only
 # dev tree) without waiting on upstream releases.
 overrides:
-  minimatch: ">=11.0.1"
+  minimatch: ">=11.0.8"
+  cross-spawn: ">=7.1.1 <8"
   qs: ">=6.16.1"

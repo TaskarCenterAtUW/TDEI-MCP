@@ -5,6 +5,7 @@ import { formatError, truncateText } from "../mcp/errors.js";
 import { SEMANTIC_TOOL_DESCRIPTIONS } from "./descriptions.js";
 import { TOOL_SPEC_FIELDS } from "./generated/tool-fields.generated.js";
 import { summarizeFields } from "../mcp/field-summary.js";
+import { SEMANTIC_READ_ONLY_TOOLS } from "./read-only-tools.js";
 import type { SemanticIntentModule } from "./semantic-intent-module.js";
 import type { RequestContext } from "./types.js";
 
@@ -391,7 +392,11 @@ export function registerSemanticTools(
     if (registered.has(name)) return;
     server.registerTool(
       name,
-      { description: describeWithFields(name, description, Object.keys(schema.shape)), inputSchema: schema.shape },
+      {
+        description: describeWithFields(name, description, Object.keys(schema.shape)),
+        inputSchema: schema.shape,
+        ...(SEMANTIC_READ_ONLY_TOOLS.has(name) ? { annotations: { readOnlyHint: true } } : {}),
+      },
       (async (args: unknown) => {
         try {
           await authGate();

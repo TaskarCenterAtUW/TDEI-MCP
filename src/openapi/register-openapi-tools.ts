@@ -149,6 +149,7 @@ export async function registerOpenApiTools(
       {
         ...(description !== undefined ? { description } : {}),
         inputSchema,
+        ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
       },
       async (args) => {
         try {

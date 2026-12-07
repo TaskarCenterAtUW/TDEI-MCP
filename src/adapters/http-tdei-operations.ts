@@ -97,6 +97,13 @@ export class HttpTdeiOperations implements TdeiOperations {
   }
 
   async searchDatasets(input: DatasetSearch, context: RequestContext): Promise<Dataset[]> {
+    return (await this.searchDatasetsPage(input, context)).records;
+  }
+
+  async searchDatasetsPage(
+    input: DatasetSearch,
+    context: RequestContext,
+  ): Promise<{ records: Dataset[]; total?: number }> {
     const params = new URLSearchParams();
     appendIfDefined(params, "name", input.name);
     appendIfDefined(params, "city", input.city);
@@ -124,7 +131,7 @@ export class HttpTdeiOperations implements TdeiOperations {
     appendIfDefined(params, "sort_order", input.sortOrder);
     appendIfDefined(params, "page_no", input.page);
     appendIfDefined(params, "page_size", input.pageSize);
-    return this.getRecords("api/v1/datasets", params, context);
+    return this.getRecordsPage("api/v1/datasets", params, context);
   }
 
   async listJobs(input: JobSearch, context: RequestContext): Promise<JobRecord[]> {
@@ -436,7 +443,7 @@ export class HttpTdeiOperations implements TdeiOperations {
     params: URLSearchParams | undefined,
     context: RequestContext,
     options: { body?: BodyInit; contentType?: string; accept?: string } = {},
-  ): Promise<{ status: number; text: string }> {
+  ): Promise<{ status: number; text: string; headers: Headers }> {
     const accessToken = await this.resolveAccessToken(context);
     const url = new URL(path, this.baseUrl);
     if (params) url.search = params.toString();
@@ -450,7 +457,7 @@ export class HttpTdeiOperations implements TdeiOperations {
       ...(options.body !== undefined ? { body: options.body } : {}),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    return { status: response.status, text: await response.text() };
+    return { status: response.status, text: await response.text(), headers: response.headers };
   }
 
   private requestText(
@@ -529,7 +536,16 @@ export class HttpTdeiOperations implements TdeiOperations {
     params: URLSearchParams,
     context: RequestContext,
   ): Promise<Array<Record<string, unknown>>> {
-    const { status, text } = await this.send("GET", path, params, context, { accept: "application/json" });
+    return (await this.getRecordsPage(path, params, context)).records;
+  }
+
+  /** Rows plus the exact `X-Total-Count` the list endpoints send (absent or non-numeric: undefined). */
+  private async getRecordsPage(
+    path: string,
+    params: URLSearchParams,
+    context: RequestContext,
+  ): Promise<{ records: Array<Record<string, unknown>>; total?: number }> {
+    const { status, text, headers } = await this.send("GET", path, params, context, { accept: "application/json" });
     const body: unknown = text ? tryParseTdeiJson(text) : text;
     if (status < 200 || status >= 300) {
       throw new TdeiHttpError(`TDEI request failed with status ${status}.`, status, body);
@@ -546,6 +562,7 @@ export class HttpTdeiOperations implements TdeiOperations {
         `TDEI list endpoint returned an object body without a record array (keys: ${Object.keys(parsed.body as object).join(", ")}).`,
       );
     }
-    return parsed.records;
+    const total = Number.parseInt(headers.get("X-Total-Count") ?? "", 10);
+    return { records: parsed.records, ...(Number.isFinite(total) && total >= 0 ? { total } : {}) };
   }
 }
