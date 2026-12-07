@@ -523,6 +523,37 @@ Tokens are kept in process memory. When a token needs renewal, the connector att
 
 `tdei_logout` clears tokens and resets the in-process OpenAPI provider while retaining registered tool definitions, then returns a `logoutUrl`. Open that URL in the same browser used for login to end the upstream SSO session. Call `tdei_sso_login` to authenticate again. To disconnect completely, disable the MCP entry or stop the connector through your client.
 
+## Command line (`tdei`)
+
+`tdei` calls a hosted TDEI MCP gateway from scripts and agents over Streamable HTTP. It needs Node 22+ and `curl`, and no local MCP server. It is built with this package (`pnpm build`, then `node dist/cli/main.js`, or the `tdei` bin when installed).
+
+```bash
+export TDEI_MCP_URL=https://<gateway>
+tdei auth login --env dev
+tdei tools list --env dev
+tdei tools describe tdei_find_datasets --env dev
+tdei call tdei_get_my_identity --env dev
+```
+
+- `--env` is `dev`, `staging` or `production` and has no default. `--server` is `core` (default) or `workspace`. `--url` overrides `TDEI_MCP_URL`; it must be `https` unless it is loopback.
+- `tdei call <tool>` takes `--args '<json>'` or `--args-file <path>`. A tool not marked read-only needs `--yes`. `--yes` does not set a tool's own `confirm` argument.
+- stdout is JSON only; messages go to stderr.
+- `auth login` opens a browser and uses port 8765 for the sign-in relay, so nothing else may hold it. Tokens are kept in `~/.tdei/cli/`, readable by you only. `auth logout` deletes them but does not revoke them. For CI set `TDEI_TOKEN`.
+- File transfers run `curl` on your machine, directly against the TDEI API. The token is passed in a temporary file only you can read, and a download replaces an existing file only if it succeeds.
+- Long jobs return a `job_id`; poll with `tdei call tdei_list_jobs`.
+
+| Exit code | Meaning |
+| --------- | ------- |
+| 0 | Success |
+| 1 | The tool returned an error |
+| 2 | Bad usage or arguments, or the tool needs more input |
+| 3 | Sign-in required |
+| 4 | `--yes` required |
+| 5 | Server unreachable or protocol failure |
+| 6 | File transfer failed or was refused |
+
+The gateway must run a version that marks read tools; an older one makes every call require `--yes`.
+
 ## Configuration reference
 
 Values can be supplied through `.env` using Node's `--env-file` flag, or through your MCP client's environment settings. Existing process environment variables take precedence over values in the environment file.

@@ -86,6 +86,12 @@ export const JOB_OPERATION_PATHS: Record<string, string> = {
 
 export interface TdeiOperations {
   searchDatasets(input: DatasetSearch, context: RequestContext): Promise<Dataset[]>;
+  /**
+   * Same search, plus the API's exact match total (`X-Total-Count`) when it sends one.
+   * Optional: adapters that cannot read response headers omit it and callers fall back
+   * to `searchDatasets` (no total).
+   */
+  searchDatasetsPage?(input: DatasetSearch, context: RequestContext): Promise<{ records: Dataset[]; total?: number }>;
   listServices(input: ServiceSearch, context: RequestContext): Promise<TdeiService[]>;
   listProjectGroups(
     input: Required<Pick<ListProjectGroupsInput, "page" | "pageSize">> & Pick<ListProjectGroupsInput, "searchText">,

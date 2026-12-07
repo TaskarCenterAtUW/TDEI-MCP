@@ -9,6 +9,7 @@
   },
   "bin": {
     "tdei-mcp": "dist/index.js",
+    "tdei": "dist/cli/main.js",
     "tdei-mcp-init": "dist/init.js",
     "tdei-mcp-multi": "dist/multi-serve.js"
   },

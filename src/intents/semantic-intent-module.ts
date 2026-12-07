@@ -413,6 +413,23 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
   return results;
 }
 
+/** Dataset counts per data type from the data-metrics response (`dataMetrics.datasetByType.*.totalDatasets`). */
+function readDatasetTotalsByType(metrics: unknown): Partial<Record<DataType, number>> {
+  const byType = (metrics as { dataMetrics?: { datasetByType?: Record<string, { totalDatasets?: unknown }> } } | null)
+    ?.dataMetrics?.datasetByType;
+  const totals: Partial<Record<DataType, number>> = {};
+  for (const type of ["osw", "flex", "pathways"] as const) {
+    const count = byType?.[type]?.totalDatasets;
+    if (typeof count === "number" && Number.isFinite(count) && count >= 0) totals[type] = count;
+  }
+  return totals;
+}
+
+/** True when the box covers the whole world, i.e. it does not narrow the listing. */
+function isWorldBbox(bbox: number[] | undefined): boolean {
+  return bbox?.length === 4 && bbox[0]! <= -180 && bbox[1]! <= -90 && bbox[2]! >= 180 && bbox[3]! >= 90;
+}
+
 /**
  * Exact end-of-list for one API page. A full page may still be the last one
  * (exact-multiple totals), so a short page alone cannot settle it: fetch one
@@ -623,6 +640,7 @@ export class SemanticIntentModule {
       evidence: string,
       scan: FindDatasetsData["scan"] | undefined,
       pagination: FindDatasetsData["pagination"],
+      systemTotals?: FindDatasetsData["systemTotals"],
     ): IntentResult<FindDatasetsData> => {
       const matches: DatasetMatch[] = rows.map((row) => ({
         dataset: row.dataset,
@@ -639,9 +657,44 @@ export class SemanticIntentModule {
           effectiveSort: { field: "uploaded_timestamp", order: "desc" },
           ...(scan ? { scan } : {}),
           pagination,
+          ...(systemTotals ? { systemTotals } : {}),
           table: renderDatasetTable(matches),
         },
       };
+    };
+    // An unfiltered listing (whole-world box, status All, no further filter) matches every
+    // dataset, so the data-metrics counts are its match total. Best effort: a metrics failure
+    // never breaks the list. A data type filter narrows the total to that type's count.
+    const systemTotalsFor = async (
+      matchedBy: DatasetMatch["matchedBy"],
+    ): Promise<{ systemTotals: NonNullable<FindDatasetsData["systemTotals"]>; matchTotal: number } | undefined> => {
+      const { getMetrics } = this.dependencies.operations;
+      const unfiltered =
+        matchedBy === "bbox" &&
+        isWorldBbox(input.bbox) &&
+        (input.status ?? "All") === "All" &&
+        cutoffMs === undefined &&
+        Object.keys(extraApiFilters).length === 0 &&
+        !input.place?.trim();
+      // The API's exact X-Total-Count always wins: the metrics call is only a fallback for when it is absent.
+      if (!getMetrics || !unfiltered || firstPageTotal !== undefined) return undefined;
+      try {
+        const all = readDatasetTotalsByType(
+          await getMetrics.call(this.dependencies.operations, { scope: "data" }, context),
+        );
+        const types = Object.keys(all) as DataType[];
+        if (types.length === 0) return undefined;
+        const byType = input.dataType
+          ? all[input.dataType] === undefined
+            ? {}
+            : { [input.dataType]: all[input.dataType] }
+          : all;
+        const total = Object.values(byType).reduce((sum, count) => sum + (count ?? 0), 0);
+        if (Object.keys(byType).length === 0) return undefined;
+        return { systemTotals: { total, byType, source: "data-metrics" }, matchTotal: total };
+      } catch {
+        return undefined;
+      }
     };
     // Single API page plus an exact hasMore: a full first page is settled with
     // a 1-row lookahead at page 2, so clients never guess the end.
@@ -651,7 +704,14 @@ export class SemanticIntentModule {
       evidence: string,
       fetchNextPage: () => Promise<Array<Record<string, unknown>>>,
     ): Promise<IntentResult<FindDatasetsData>> => {
-      const { hasMore } = await withExactHasMore(datasets, pageSize, fetchNextPage);
+      // The API's exact total (X-Total-Count) settles hasMore without the page-2 lookahead.
+      // A client-side upload-date cutoff makes the API total inexact, so it is not reported then.
+      const system = await systemTotalsFor(matchedBy);
+      const total = cutoffMs === undefined ? (firstPageTotal ?? system?.matchTotal) : undefined;
+      const { hasMore } =
+        total !== undefined
+          ? { hasMore: total > datasets.length }
+          : await withExactHasMore(datasets, pageSize, fetchNextPage);
       return result(
         datasets.map((dataset) => ({
           dataset,
@@ -661,7 +721,8 @@ export class SemanticIntentModule {
         matchedBy,
         evidence,
         undefined,
-        { page: 1, pageSize, returned: datasets.length, hasMore },
+        { page: 1, pageSize, returned: datasets.length, ...(total !== undefined ? { total } : {}), hasMore },
+        system?.systemTotals,
       );
     };
 
@@ -730,8 +791,17 @@ export class SemanticIntentModule {
         },
       );
     };
-    const search = async (extra: Partial<DatasetSearch>) =>
-      applyCutoff(await this.dependencies.operations.searchDatasets({ ...common, ...extra }, context));
+    // Total of the most recent first-page search (lookahead calls pass `page` and never set it).
+    let firstPageTotal: number | undefined;
+    const search = async (extra: Partial<DatasetSearch>) => {
+      const query = { ...common, ...extra };
+      const { searchDatasetsPage, searchDatasets } = this.dependencies.operations;
+      if (!searchDatasetsPage)
+        return applyCutoff(await searchDatasets.call(this.dependencies.operations, query, context));
+      const page = await searchDatasetsPage.call(this.dependencies.operations, query, context);
+      if (extra.page === undefined) firstPageTotal = page.total;
+      return applyCutoff(page.records);
+    };
 
     // Exact id lookup (release-status / incline follow-ups). The API
     // supports tdei_dataset_id directly; date filtering is client-side.

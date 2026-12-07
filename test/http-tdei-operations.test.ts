@@ -286,3 +286,21 @@ test("HTTP adapter rejects relative client paths without fetching", async () => 
   );
   assert.equal(attempts, 0);
 });
+
+test("HTTP adapter reports the exact X-Total-Count for a dataset page", async () => {
+  const adapter = new HttpTdeiOperations(
+    "https://api.example.test",
+    async () =>
+      new Response(JSON.stringify([{ tdei_dataset_id: "dataset-1" }]), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "X-Total-Count": "5918" },
+      }),
+  );
+  const search = { status: "All" as const, sortField: "uploaded_timestamp" as const, sortOrder: "desc" as const };
+
+  const page = await adapter.searchDatasetsPage({ ...search, page: 1, pageSize: 50 }, { accessToken: "bearer-A" });
+  assert.deepEqual(page, { records: [{ tdei_dataset_id: "dataset-1" }], total: 5918 });
+
+  const noHeader = new HttpTdeiOperations("https://api.example.test", async () => new Response("[]", { status: 200 }));
+  assert.equal((await noHeader.searchDatasetsPage({ ...search }, { accessToken: "t" })).total, undefined);
+});
