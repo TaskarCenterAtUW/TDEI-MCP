@@ -50,6 +50,7 @@
     "prepublishOnly": "pnpm build",
     "gen:tool-fields": "tsx scripts/generate-tool-fields.ts",
     "check:tool-fields": "tsx scripts/generate-tool-fields.ts --check",
+    "check:env-parity": "tsx scripts/check-env-parity.ts",
     "test": "node --import tsx --test test/**/*.test.ts",
     "test:installers": "node --import tsx --test test/installers.test.ts",
     "test:live": "node --env-file=.env --import tsx scripts/live-session-smoke.ts",

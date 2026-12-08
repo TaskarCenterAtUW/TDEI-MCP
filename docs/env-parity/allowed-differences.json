@@ -1,0 +1,19 @@
+{
+  "$comment": "Operations that may exist in some environments and not others. `pnpm check:env-parity` fails on any other difference between dev, stage and prod. Remove an entry when the backend is deployed everywhere. Keyed by backend (the MCP profile or API) and 'METHOD path'.",
+  "differences": [
+    {
+      "backend": "workspace",
+      "operation": "GET /api/v1/workspaces/{workspace_id}/teams/{team_id}/invite",
+      "tool": "get_team_invite",
+      "presentIn": ["dev"],
+      "reason": "Team invite preview is under testing on dev; not deployed to stage or prod (checked 2026-12-08)."
+    },
+    {
+      "backend": "core",
+      "operation": "GET /api/v1/service-metrics/{tdei_project_group_id}",
+      "tool": "service_metrics",
+      "presentIn": ["dev"],
+      "reason": "Service metrics endpoint is only in the dev gateway spec; not deployed to stage or prod (checked 2026-12-08)."
+    }
+  ]
+}

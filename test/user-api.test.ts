@@ -12,6 +12,7 @@ import { OpenApiMcpClient } from "../src/openapi/openapi-mcp-client.js";
 import { registerTdeiOpenApiTools } from "../src/tdei-core/register-openapi-tools.js";
 import { webUiHandoff } from "../src/tdei-shared/web-ui-handoffs.js";
 import { createOpenApiClient } from "../src/tdei-user/client.js";
+import { WorkspaceExtrasClient } from "../src/tdei-workspace/extras-client.js";
 import { CompositeOpenApiClient } from "../src/tdei-user/composite-client.js";
 import {
   isUserApiHidden,
@@ -211,9 +212,10 @@ test("only core servers get the composite client", () => {
   assert.ok(
     createOpenApiClient({ config, profile: "core", headersProvider: noHeaders }) instanceof CompositeOpenApiClient,
   );
-  assert.ok(
-    createOpenApiClient({ config, profile: "workspace", headersProvider: noHeaders }) instanceof OpenApiMcpClient,
-  );
+  // Workspace servers never load the User Management API; they wrap their own client with the workspace extras.
+  const workspace = createOpenApiClient({ config, profile: "workspace", headersProvider: noHeaders });
+  assert.ok(workspace instanceof WorkspaceExtrasClient);
+  assert.ok(!(workspace instanceof CompositeOpenApiClient));
   assert.ok(
     createOpenApiClient({
       config: { ...config, userApiUrl: undefined, userSpecUrl: undefined } as never,

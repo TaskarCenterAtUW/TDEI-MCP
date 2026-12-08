@@ -15,6 +15,7 @@ export const TOOL_SPEC_FIELDS: Readonly<Record<string, ToolSpecFields>> = {
   tdei_my_project_group_roles: { required: [] },
   tdei_list_jobs: { required: [], oneOf: ["projectGroupName","projectGroupId","allGroups"] },
   tdei_get_dataset_details: { required: ["tdeiDatasetId"] },
+  tdei_compare_datasets: { required: ["tdeiDatasetIdA","tdeiDatasetIdB"] },
   tdei_get_tcat_qa_reports: { required: [], oneOf: ["projectGroupId","projectGroupName"] },
   tdei_download_dataset: { required: ["tdeiDatasetId"] },
   tdei_publish_dataset: { required: ["dataType","tdeiDatasetId"] },

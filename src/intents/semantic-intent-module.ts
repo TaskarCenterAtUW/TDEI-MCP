@@ -7,6 +7,9 @@ import {
   defaultClientDownloadsDir,
   joinDownloadPath,
 } from "../adapters/binary-tdei-downloads.js";
+import { compareDatasetRecords, entityTotals, OSW_ENTITY_TYPES, type CompareResult } from "./compare-datasets.js";
+import { removedUnionFieldMessage, validateUnionConfig } from "./union-config.js";
+import { downloadTransfer, renderTransferCurl, TRANSFER_NOTE } from "../tdei-shared/transfer-spec.js";
 import { createHash } from "node:crypto";
 import { signInText } from "../mcp/errors.js";
 import type {
@@ -176,6 +179,26 @@ function resolveCutoffMs(after?: string, withinDays?: number): number | undefine
 /** UUID test for download IDs — dataset names are never valid in the download path. */
 function isUuidLikeDatasetId(value: string): boolean {
   return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value);
+}
+
+/** Dataset-viewer access as the datasets API reports it (project_group.dataset_viewer_allowed). */
+interface ViewerAccess {
+  allowed: boolean | null;
+  note: string;
+}
+
+function viewerAccessOf(dataset: Record<string, unknown> | undefined): ViewerAccess {
+  const group = dataset?.project_group as Record<string, unknown> | undefined;
+  const flag = group?.dataset_viewer_allowed ?? dataset?.dataset_viewer_allowed;
+  if (typeof flag !== "boolean") {
+    return { allowed: null, note: "The datasets API did not report a viewer flag for this dataset." };
+  }
+  return {
+    allowed: flag,
+    note: flag
+      ? "Dataset viewer access is allowed; tdei_get_pm_tiles_url returns the PMTiles URL."
+      : "Dataset viewer access is off: tdei_get_pm_tiles_url returns no URL. A project group admin can turn it on with tdei_set_viewer_access.",
+  };
 }
 
 function readDatasetDataType(dataset: Record<string, unknown>): DataType | undefined {
@@ -593,6 +616,8 @@ export class SemanticIntentModule {
       | "collectionDate"
       | "confidenceLevel"
       | "schemaVersion"
+      | "dataViewerAllowed"
+      | "includeMyGroups"
       | "validFrom"
       | "validTo"
       | "city"
@@ -607,6 +632,8 @@ export class SemanticIntentModule {
       ...(input.collectionDate?.trim() ? { collectionDate: input.collectionDate.trim() } : {}),
       ...(input.confidenceLevel !== undefined ? { confidenceLevel: input.confidenceLevel } : {}),
       ...(input.schemaVersion?.trim() ? { schemaVersion: input.schemaVersion.trim() } : {}),
+      ...(input.dataViewerAllowed !== undefined ? { dataViewerAllowed: input.dataViewerAllowed } : {}),
+      ...(input.includeMyGroups !== undefined ? { includeMyGroups: input.includeMyGroups } : {}),
       ...(input.validFrom?.trim() ? { validFrom: input.validFrom.trim() } : {}),
       ...(input.validTo?.trim() ? { validTo: input.validTo.trim() } : {}),
       ...(input.city?.trim() ? { city: input.city.trim() } : {}),
@@ -1417,7 +1444,7 @@ export class SemanticIntentModule {
   async getDatasetDetails(
     input: { tdeiDatasetId: string; dataType?: FindDatasetsInput["dataType"] },
     context: RequestContext = {},
-  ): Promise<IntentResult<FindDatasetsData & { inclineNote: string }>> {
+  ): Promise<IntentResult<FindDatasetsData & { inclineNote: string; viewerAccess: ViewerAccess }>> {
     const id = input.tdeiDatasetId.trim();
     if (!id) {
       return {
@@ -1434,14 +1461,93 @@ export class SemanticIntentModule {
       },
       context,
     );
-    if (result.status !== "complete") return result as IntentResult<FindDatasetsData & { inclineNote: string }>;
+    if (result.status !== "complete")
+      return result as IntentResult<FindDatasetsData & { inclineNote: string; viewerAccess: ViewerAccess }>;
     return {
       status: "complete",
       data: {
         ...result.data,
+        viewerAccess: viewerAccessOf(
+          (result.data.selected ?? result.data.matches[0]?.dataset) as Record<string, unknown> | undefined,
+        ),
         inclineNote:
           "Incline presence is not in dataset metadata. Use tdei_check_dataset_incline (synchronous Sidewalk/incline tag-quality metric, one call per dataset id) for an automatic verdict; to add inclines, call tdei_tag_incline.",
       },
+    };
+  }
+
+  /**
+   * Compare two datasets from what the API reports: records, lineage, metadata, bounding box and (OSW) entity
+   * totals per type. Read-only; see COMPARE_LIMITS for what it cannot compare.
+   */
+  async compareDatasets(
+    input: { tdeiDatasetIdA?: string; tdeiDatasetIdB?: string; entityTypes?: string[] },
+    context: RequestContext = {},
+  ): Promise<IntentResult<CompareResult>> {
+    const idA = input.tdeiDatasetIdA?.trim() ?? "";
+    const idB = input.tdeiDatasetIdB?.trim() ?? "";
+    const missing = [
+      ...(idA ? [] : [{ field: "tdeiDatasetIdA", question: "Which dataset id is the first (source) dataset?" }]),
+      ...(idB ? [] : [{ field: "tdeiDatasetIdB", question: "Which dataset id is the second dataset to compare?" }]),
+    ];
+    if (missing.length > 0) return { status: "needs_input", missing, accepted: {} };
+    if (idA === idB) {
+      return { status: "unsupported", reason: "Pass two different dataset ids: a dataset always matches itself." };
+    }
+    const load = async (id: string): Promise<Record<string, unknown>> => {
+      const rows = await this.dependencies.operations.searchDatasets(
+        {
+          tdeiDatasetId: id,
+          status: "All",
+          sortField: "uploaded_timestamp",
+          sortOrder: "desc",
+          page: 1,
+          pageSize: 1,
+        },
+        context,
+      );
+      const found = rows.find((row) => readDatasetId(row as Record<string, unknown>) === id) ?? rows[0];
+      if (!found) throw new Error(`Dataset ${id} was not found or is not visible to this login.`);
+      return found as Record<string, unknown>;
+    };
+    const [datasetA, datasetB] = await Promise.all([load(idA), load(idB)]);
+    const typeA = readDatasetDataType(datasetA);
+    const typeB = readDatasetDataType(datasetB);
+    let countsA: Map<string, number> | undefined;
+    let countsB: Map<string, number> | undefined;
+    let countsUnavailable: string | undefined;
+    if (typeA !== typeB && typeA !== undefined && typeB !== undefined) {
+      countsUnavailable = `The datasets have different data types (${typeA} and ${typeB}), so their entities are not comparable.`;
+    } else if ((typeA ?? "osw") !== "osw") {
+      countsUnavailable = "Entity totals are only available for OSW datasets.";
+    } else if (!this.dependencies.operations.getTagQualityMetric) {
+      countsUnavailable = "This deployment cannot read the tag-quality metric.";
+    } else {
+      const types = input.entityTypes && input.entityTypes.length > 0 ? input.entityTypes : [...OSW_ENTITY_TYPES];
+      const tags = types.map((entity_type) => ({ entity_type, tags: ["surface"] }));
+      try {
+        const [rawA, rawB] = await Promise.all([
+          this.dependencies.operations.getTagQualityMetric({ tdeiDatasetId: idA, tags }, context),
+          this.dependencies.operations.getTagQualityMetric({ tdeiDatasetId: idB, tags }, context),
+        ]);
+        countsA = entityTotals(rawA);
+        countsB = entityTotals(rawB);
+      } catch (error) {
+        countsUnavailable = `The tag-quality metric failed (${error instanceof Error ? error.message : String(error)}); compared the dataset records only.`;
+      }
+    }
+    return {
+      status: "complete",
+      data: compareDatasetRecords({
+        idA,
+        idB,
+        datasetA,
+        datasetB,
+        dataType: typeA ?? typeB,
+        countsA,
+        countsB,
+        countsUnavailable,
+      }),
     };
   }
 
@@ -1942,6 +2048,7 @@ export class SemanticIntentModule {
     const apiUrl = (this.dependencies.apiUrl ?? process.env.TDEI_API_URL?.trim() ?? "").replace(/\/+$/, "");
     const bearer = (await this.resolveCurlToken(context)) ?? "$TDEI_TOKEN";
     const curlCommand = buildClientDownloadCurl(`${apiUrl}${apiPath}`, bearer, filePath);
+    const transfer = downloadTransfer({ url: `${apiUrl}${apiPath}`, suggestedFilename: filename });
     const dirNote = defaultedDir
       ? ` No folder was specified, so the command targets $HOME/Downloads expanded on the CLIENT machine (your Downloads folder on macOS/Linux, and in PowerShell on Windows); if the client shell is Windows cmd.exe — which does not expand $HOME — substitute the connected folder's absolute path for $HOME/Downloads before running.`
       : "";
@@ -1956,8 +2063,9 @@ export class SemanticIntentModule {
         method: "GET",
         path: apiPath,
         curlCommand,
+        transfer,
         instruction:
-          `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand}. ` +
+          `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand}. ${TRANSFER_NOTE} ` +
           (bearer === "$TDEI_TOKEN"
             ? `$TDEI_TOKEN must hold the caller's TDEI SSO bearer (sign in first). `
             : `The caller's TDEI bearer is already embedded; no export needed. `) +
@@ -1992,6 +2100,8 @@ export class SemanticIntentModule {
   }
 
   private jobFollowUp(operation: string, job: JobRecord): JobRecord {
+    // A file-based job is not launched yet: the result is the client-side upload instruction.
+    if (job.transfer !== undefined) return job;
     const rawJobId = job.job_id;
     const jobId = typeof rawJobId === "string" && rawJobId.trim() ? rawJobId.trim() : undefined;
     const resultPath = `/api/v1/job/download/${jobId ?? "<job_id>"}`;
@@ -2402,6 +2512,10 @@ export class SemanticIntentModule {
         source_dataset_id: input.sourceDatasetId,
         ...(input.sourceDimension?.trim() ? { source_dimension: input.sourceDimension.trim() } : {}),
         ...(input.joinCondition?.trim() ? { join_condition: input.joinCondition.trim() } : {}),
+        ...(input.joinFilterTarget?.trim() ? { join_filter_target: input.joinFilterTarget.trim() } : {}),
+        ...(input.joinFilterSource?.trim() ? { join_filter_source: input.joinFilterSource.trim() } : {}),
+        ...(input.aggregate && input.aggregate.length > 0 ? { aggregate: input.aggregate } : {}),
+        ...(input.assignmentMethod ? { assignment_method: input.assignmentMethod } : {}),
       },
       context,
     );
@@ -2417,6 +2531,20 @@ export class SemanticIntentModule {
         : []),
     ];
     if (missing.length > 0) return { status: "needs_input", missing, accepted: {} };
+    const removed = removedUnionFieldMessage(input as Record<string, unknown>);
+    if (removed) return { status: "unsupported", reason: removed };
+    if (input.config !== undefined) {
+      const problems = validateUnionConfig(input.config);
+      if (problems.length > 0) {
+        return { status: "unsupported", reason: `Invalid union config: ${problems.join("; ")}.` };
+      }
+    }
+    if (input.tdeiDatasetIdOne?.trim() === input.tdeiDatasetIdTwo?.trim()) {
+      return {
+        status: "unsupported",
+        reason: "tdei_dataset_id_one and tdei_dataset_id_two must be different datasets.",
+      };
+    }
     const guard = this.confirmGuard(
       input.confirm,
       "union two datasets",
@@ -2429,7 +2557,7 @@ export class SemanticIntentModule {
       {
         tdei_dataset_id_one: input.tdeiDatasetIdOne,
         tdei_dataset_id_two: input.tdeiDatasetIdTwo,
-        ...(input.proximity !== undefined ? { proximity: input.proximity } : {}),
+        ...(input.config !== undefined ? { config: input.config } : {}),
       },
       context,
     );
@@ -2776,6 +2904,22 @@ export class SemanticIntentModule {
       context,
     );
     const preview = text.slice(0, 4000);
+    const projectGroupId = input.projectGroupId.trim();
+    const apiUrl = (this.dependencies.apiUrl ?? process.env.TDEI_API_URL?.trim() ?? "").replace(/\/+$/, "");
+    const url = new URL(`${apiUrl}/api/v1/osw/dataset-viewer/feedbacks/download/${encodeURIComponent(projectGroupId)}`);
+    if (input.tdeiDatasetId?.trim()) url.searchParams.set("tdei_dataset_id", input.tdeiDatasetId.trim());
+    if (format) url.searchParams.set("format", format);
+    if (input.fromDate) url.searchParams.set("from_date", input.fromDate);
+    if (input.toDate) url.searchParams.set("to_date", input.toDate);
+    if (input.status) url.searchParams.set("status", input.status);
+    const geojson = format === "geojson";
+    const transfer = downloadTransfer({
+      url: url.toString(),
+      suggestedFilename: `feedbacks-${projectGroupId}.${geojson ? "geojson" : "csv"}`,
+      response: "csv",
+      contentType: geojson ? "application/geo+json" : "text/csv",
+    });
+    const bearer = await this.resolveCurlToken(context);
     return {
       status: "complete",
       data: {
@@ -2786,6 +2930,9 @@ export class SemanticIntentModule {
         apiOperation: "oswDatasetViewerFeedbacksDownload",
         method: "GET",
         path: "/api/v1/osw/dataset-viewer/feedbacks/download/{tdei_project_group_id}",
+        transfer,
+        curlCommand: `${renderTransferCurl(transfer, bearer).replace(/^curl -X GET /, "curl ")} -o "${transfer.suggested_filename}"`,
+        instruction: `To save the full export run curlCommand on the CLIENT machine, or send \`transfer\` with your own token. ${TRANSFER_NOTE}`,
       },
     };
   }
@@ -2849,7 +2996,9 @@ export class SemanticIntentModule {
   async getPmTilesUrl(
     input: TagInclineInput,
     context: RequestContext = {},
-  ): Promise<IntentResult<{ tdeiDatasetId: string; pmTilesUrl: string }>> {
+  ): Promise<
+    IntentResult<{ tdeiDatasetId: string; pmTilesUrl: string | null; viewerAccess?: string; message?: string }>
+  > {
     if (!input.tdeiDatasetId?.trim()) {
       return {
         status: "needs_input",
@@ -2858,16 +3007,43 @@ export class SemanticIntentModule {
       };
     }
     if (!this.dependencies.operations.getPmTilesUrl) return this.unsupported("getPmTilesUrl");
-    return {
-      status: "complete",
-      data: {
-        tdeiDatasetId: input.tdeiDatasetId.trim(),
-        pmTilesUrl: await this.dependencies.operations.getPmTilesUrl(
-          { tdeiDatasetId: input.tdeiDatasetId.trim() },
-          context,
-        ),
-      },
-    };
+    const tdeiDatasetId = input.tdeiDatasetId.trim();
+    try {
+      return {
+        status: "complete",
+        data: {
+          tdeiDatasetId,
+          pmTilesUrl: await this.dependencies.operations.getPmTilesUrl({ tdeiDatasetId }, context),
+        },
+      };
+    } catch (error) {
+      const status = (error as { status?: unknown } | undefined)?.status;
+      if (status === 403) {
+        return {
+          status: "complete",
+          data: {
+            tdeiDatasetId,
+            pmTilesUrl: null,
+            viewerAccess: "not_allowed",
+            message:
+              "Dataset viewer access is not allowed for this dataset (it is off at the dataset or project group level), so there is no PMTiles URL. " +
+              "A project group admin can turn it on with tdei_set_viewer_access (dataset) or portal_set_project_group_viewer_settings (project group), then call this tool again.",
+          },
+        };
+      }
+      if (status === 404) {
+        return {
+          status: "complete",
+          data: {
+            tdeiDatasetId,
+            pmTilesUrl: null,
+            message:
+              "No dataset with this tdeiDatasetId exists in this environment, so there is no PMTiles URL. Check the id and the environment.",
+          },
+        };
+      }
+      throw error;
+    }
   }
 
   async setViewerAccess(

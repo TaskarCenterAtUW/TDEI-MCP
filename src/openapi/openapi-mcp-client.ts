@@ -2,7 +2,9 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
 
+import { assertSafeShellPath } from "../adapters/binary-tdei-downloads.js";
 import { summarizeFields } from "../mcp/field-summary.js";
+import { renderTransferCurl, TRANSFER_NOTE, UPLOAD_EXTENSIONS, uploadTransfer } from "../tdei-shared/transfer-spec.js";
 import { readCachedSpec, writeCachedSpec } from "./spec-disk-cache.js";
 
 type JsonObject = Record<string, unknown>;
@@ -71,9 +73,17 @@ interface CompiledOperation {
   requestBody?: OpenApiOperation["requestBody"];
   bodyPropertyNames: Set<string>;
   binaryBodyProperties: Set<string>;
+  /** The JSON body may instead be read from a client-side file (`file_path`). */
+  fileBody?: boolean;
 }
 
 export interface OpenApiMcpClientOptions {
+  /**
+   * Operations whose JSON request body may be supplied as a client-side file: the tool gets an optional
+   * `file_path` input and, when it is used, returns a client-side upload instruction (curl + `transfer`)
+   * instead of sending anything. MCP never carries file bytes.
+   */
+  fileBodyOperations?: ReadonlySet<string>;
   apiUrl: string;
   specUrl?: string;
   headersProvider?: () => Promise<HeadersInit>;
@@ -186,7 +196,10 @@ function compileInputSchema(
       for (const [name, propertySchema] of Object.entries(bodyProperties)) {
         properties[name] = propertySchema;
         bodyPropertyNames.add(name);
-        if (isObject(propertySchema) && propertySchema.format === "binary") {
+        if (
+          isObject(propertySchema) &&
+          (propertySchema.format === "binary" || propertySchema.contentMediaType === "application/octet-stream")
+        ) {
           binaryBodyProperties.add(name);
         }
       }
@@ -302,6 +315,7 @@ export class OpenApiMcpClient {
   private readonly logger: (message: string) => void;
   private readonly timeoutMs: number;
   private readonly uploadTimeoutMs: number;
+  private readonly fileBodyOperations: ReadonlySet<string>;
   private tools: OpenApiToolDefinition[] | undefined;
   private operations = new Map<string, CompiledOperation>();
   private loading: Promise<void> | undefined;
@@ -318,6 +332,7 @@ export class OpenApiMcpClient {
     this.logger = options.logger ?? ((message) => console.error(message));
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.uploadTimeoutMs = options.uploadTimeoutMs ?? 300_000;
+    this.fileBodyOperations = options.fileBodyOperations ?? new Set();
     const specUrl = options.specUrl;
     this.loadSpecImpl = options.loadSpec ?? (() => loadOpenApiDocument(specUrl!));
   }
@@ -354,6 +369,9 @@ export class OpenApiMcpClient {
       }
     }
     url.pathname = new URL(path.replace(/^\/+/, ""), base).pathname;
+
+    const clientTransfer = this.clientTransferFor(name, operation, args, url, headers);
+    if (clientTransfer) return clientTransfer;
 
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- reassigned per request below; module scope would share mutable state across concurrent calls.
     let buildBody: () => Promise<BodyInit | undefined> = async () => undefined;
@@ -456,6 +474,87 @@ export class OpenApiMcpClient {
         },
       ],
     };
+  }
+
+  /**
+   * File bytes never go through MCP. When a call names a client-side file (a path for a binary multipart
+   * field, or `file_path` for a file-body operation) the result is the upload instruction: curl plus the
+   * machine-readable `transfer`, and nothing is sent.
+   */
+  private clientTransferFor(
+    name: string,
+    operation: CompiledOperation,
+    args: Record<string, unknown>,
+    url: URL,
+    headers: Headers,
+  ) {
+    let fileField: string | undefined;
+    let filePath: string | undefined;
+    let bodyFromFile = false;
+    if (operation.fileBody && typeof args.file_path === "string" && args.file_path.trim()) {
+      filePath = args.file_path.trim();
+      bodyFromFile = true;
+    } else {
+      for (const key of operation.binaryBodyProperties) {
+        const value = args[key];
+        const candidate = isLocalPathAsset(value)
+          ? value.path
+          : typeof value === "string" && value.trim() && !isJsonText(value)
+            ? value.trim()
+            : undefined;
+        if (candidate) {
+          fileField = key;
+          filePath = candidate;
+          break;
+        }
+      }
+    }
+    if (!filePath) return undefined;
+    if (!/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(filePath)) {
+      throw new Error(`The file path must be absolute on the CLIENT machine; got "${filePath}".`);
+    }
+    assertSafeShellPath(filePath, "file path");
+    const accepted = bodyFromFile ? [".json", ".geojson"] : [...UPLOAD_EXTENSIONS];
+    const extension = /\.[A-Za-z0-9]+$/.exec(filePath)?.[0]?.toLowerCase() ?? "";
+    if (!accepted.includes(extension)) {
+      throw new Error(
+        `Unsupported file extension "${extension || "(none)"}" for "${basename(filePath)}". MCP never accepts file bytes; the client-side upload accepts: ${accepted.join(", ")}.`,
+      );
+    }
+    const formFields: Record<string, string> = {};
+    if (!bodyFromFile) {
+      for (const key of operation.bodyPropertyNames) {
+        const value = args[key];
+        if (key === fileField || value === undefined || value === null) continue;
+        formFields[key] = typeof value === "string" ? value : JSON.stringify(value);
+      }
+    }
+    const transfer = uploadTransfer({
+      url: url.toString(),
+      method: operation.method.toUpperCase() as "POST" | "PUT",
+      ...(fileField ? { fileField } : {}),
+      filePath,
+      formFields,
+      ...(bodyFromFile ? { bodyFromFile: true, contentType: "application/json" } : {}),
+      acceptedExtensions: accepted,
+      response: "json",
+    });
+    const bearer = /^Bearer\s+(.+)$/i.exec(headers.get("Authorization") ?? "")?.[1];
+    const curlCommand = renderTransferCurl(transfer, bearer);
+    const payload = {
+      apiOperation: name,
+      method: transfer.method,
+      path: url.pathname,
+      curlCommand,
+      transfer,
+      instruction:
+        `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand} ` +
+        (bearer
+          ? `The caller's bearer is already embedded; no export needed. `
+          : `$TDEI_TOKEN must hold the caller's SSO bearer (sign in first). `) +
+        `File bytes flow directly to the backend; the MCP server is not a relay. ${TRANSFER_NOTE}`,
+    };
+    return { content: [{ type: "text" as const, text: JSON.stringify(payload) }] };
   }
 
   isConnected(): boolean {
@@ -579,6 +678,16 @@ export class OpenApiMcpClient {
           : [];
         const parameters = [...sharedParameters, ...ownParameters];
         const compiled = compileInputSchema(parameters, operation);
+        const fileBody = this.fileBodyOperations.has(name) && bodySchema(operation)?.mediaType === "application/json";
+        if (fileBody) {
+          const props = compiled.schema.properties as JsonObject;
+          props.file_path = {
+            type: "string",
+            description:
+              "Absolute path of a GeoJSON/JSON file on the CLIENT machine to use as the request body instead of an inline body. The call then returns a client-side upload instruction (curl + transfer) and sends nothing; MCP never accepts file bytes.",
+          };
+          compiled.schema.required = (compiled.schema.required as string[]).filter((field) => field !== "requestBody");
+        }
         const baseDescription = descriptionFor(operation);
         // Mandatory/optional inputs straight from the spec, so the model can fill them in one go.
         const properties = isObject(compiled.schema.properties) ? Object.keys(compiled.schema.properties) : [];
@@ -611,6 +720,7 @@ export class OpenApiMcpClient {
           requestBody: operation.requestBody,
           bodyPropertyNames: compiled.bodyPropertyNames,
           binaryBodyProperties: compiled.binaryBodyProperties,
+          ...(fileBody ? { fileBody: true } : {}),
         });
       }
     }

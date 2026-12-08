@@ -219,25 +219,26 @@ test("the server name wins over the API host and TDEI_ENVIRONMENT wins over both
 
 import { pendingFeaturesNote, pendingToolBanner } from "../src/tdei-workspace/pending-features.js";
 
-test("production tells the user the dev/stage-only features are in testing and coming once deployed", () => {
-  const prod = pendingFeaturesNote("prod");
-  assert.match(prod, /Not yet available in production/);
-  assert.match(prod, /check_workspace_create/);
-  assert.match(prod, /get_fixmes/);
-  assert.match(prod, /under testing on the dev and stage/);
-  assert.match(prod, /available once they are deployed to production/);
-  assert.match(prod, /do not call them a connection problem/);
+test("stage and production tell the user the dev-only feature is in testing and coming once deployed", () => {
+  for (const env of ["stage", "prod"] as const) {
+    const note = pendingFeaturesNote(env);
+    assert.match(note, new RegExp(`Not yet available on ${env}`));
+    assert.match(note, /get_team_invite/);
+    assert.match(note, /under testing on the dev Workspaces server/);
+    assert.match(note, /available once it is deployed/);
+    assert.match(note, /do not call it a connection problem/);
+    // check_workspace_create and get_fixmes are deployed everywhere now and must not be called pending.
+    assert.doesNotMatch(note, /check_workspace_create|get_fixmes/);
+  }
 });
 
-test("dev and stage mark the same features as under testing", () => {
-  for (const env of ["dev", "stage"] as const) {
-    assert.match(
-      pendingFeaturesNote(env),
-      new RegExp(`available on this ${env} server but are not deployed to production yet`),
-    );
-    assert.match(pendingToolBanner(env), /Under testing/);
-  }
-  assert.match(pendingToolBanner("prod"), /not yet deployed to production/);
+test("dev marks the same feature as under testing", () => {
+  assert.match(
+    pendingFeaturesNote("dev"),
+    /available on this dev server but is not deployed to stage or production yet/,
+  );
+  assert.match(pendingToolBanner("dev"), /Under testing/);
+  assert.match(pendingToolBanner("prod"), /not yet deployed to this environment/);
 });
 
 test("the pending-feature note reaches the workspace instructions and create_workspace", () => {
@@ -245,6 +246,10 @@ test("the pending-feature note reaches the workspace instructions and create_wor
   assert.match(
     augmentWorkspaceToolDescription("create_workspace_api_v1_workspaces_post", "") ?? "",
     /check_workspace_create/,
+  );
+  assert.doesNotMatch(
+    augmentWorkspaceToolDescription("check_workspace_create_api_v1_workspaces_check_create_post", "") ?? "",
+    /Under testing/,
   );
 });
 

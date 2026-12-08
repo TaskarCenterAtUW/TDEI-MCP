@@ -34,6 +34,8 @@ export interface DatasetSearch {
   /** Minimum confidence level (API returns datasets above this value). */
   confidenceLevel?: number;
   schemaVersion?: string;
+  dataViewerAllowed?: boolean;
+  includeMyGroups?: boolean;
   validFrom?: string;
   validTo?: string;
   sortField: "uploaded_timestamp";

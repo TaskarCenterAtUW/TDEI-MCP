@@ -156,7 +156,7 @@ test("executes flattened JSON request bodies", async () => {
   assert.deepEqual(await request?.json(), { name: "Seattle", active: true });
 });
 
-test("refuses binary file paths in multipart requests with a curl runbook", async (t) => {
+test("a binary file path in a multipart request returns a client-side upload instruction and sends nothing", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tdei-openapi-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const filePath = join(directory, "dataset.zip");
@@ -198,14 +198,19 @@ test("refuses binary file paths in multipart requests with a curl runbook", asyn
     },
   });
 
-  await assert.rejects(
-    () => client.callTool("uploadDataset", { dataset: filePath, description: "test" }),
-    /MCP never accepts file bytes/,
-  );
-  await assert.rejects(
-    () => client.callTool("uploadDataset", { dataset: filePath, description: "test" }),
-    /curl from the client machine/,
-  );
+  const result = await client.callTool("uploadDataset", { dataset: filePath, description: "test" });
+  const body = JSON.parse(result.content[0]?.text as string) as {
+    curlCommand: string;
+    instruction: string;
+    transfer: { file_field: string; file_path: string; form_fields: Record<string, string>; headers: object };
+  };
+  assert.match(body.curlCommand, /curl -X POST "https:\/\/api\.example\.test\/api\/v1\/upload"/);
+  assert.match(body.curlCommand, /Bearer token/);
+  assert.match(body.instruction, /MCP server is not a relay/);
+  assert.equal(body.transfer.file_field, "dataset");
+  assert.equal(body.transfer.file_path, filePath);
+  assert.deepEqual(body.transfer.form_fields, { description: "test" });
+  assert.deepEqual(body.transfer.headers, { Authorization: "Bearer <redacted>" });
   assert.equal(calledFetch, false);
 });
 

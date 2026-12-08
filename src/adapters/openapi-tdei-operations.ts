@@ -66,6 +66,8 @@ export class OpenApiTdeiOperations implements TdeiOperations {
       ...(input.derivedFromDatasetId ? { derived_from_dataset_id: input.derivedFromDatasetId } : {}),
       ...(input.confidenceLevel !== undefined ? { confidence_level: input.confidenceLevel } : {}),
       ...(input.schemaVersion ? { schema_version: input.schemaVersion } : {}),
+      ...(input.dataViewerAllowed !== undefined ? { data_viewer_allowed: input.dataViewerAllowed } : {}),
+      ...(input.includeMyGroups !== undefined ? { include_my_groups: input.includeMyGroups } : {}),
       ...(input.validFrom ? { valid_from: input.validFrom } : {}),
       ...(input.validTo ? { valid_to: input.validTo } : {}),
       sort_field: input.sortField,

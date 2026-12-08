@@ -25,6 +25,11 @@ export interface RegisterOpenApiToolsOptions {
   catalogHidden?: (operationName: string) => boolean;
   /** Append deployment-specific usage guidance to a discovered tool description. */
   augmentDescription?: (operationName: string, description: string | undefined) => string | undefined;
+  /**
+   * Operations that only check or preview and never change state, although they are not GET (for example a
+   * POST that validates a body). They are advertised with `readOnlyHint` like every GET.
+   */
+  readOnlyOperations?: ReadonlySet<string>;
   onCall?: OpenApiToolCall;
   mapResult?: (result: Awaited<ReturnType<OpenApiToolCall>>) => unknown;
   mapError?: (error: unknown) => unknown;
@@ -149,7 +154,7 @@ export async function registerOpenApiTools(
       {
         ...(description !== undefined ? { description } : {}),
         inputSchema,
-        ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+        ...(tool.readOnly || options.readOnlyOperations?.has(tool.name) ? { annotations: { readOnlyHint: true } } : {}),
       },
       async (args) => {
         try {

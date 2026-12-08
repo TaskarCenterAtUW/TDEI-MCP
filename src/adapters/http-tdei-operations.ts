@@ -125,6 +125,8 @@ export class HttpTdeiOperations implements TdeiOperations {
     appendIfDefined(params, "derived_from_dataset_id", input.derivedFromDatasetId);
     appendIfDefined(params, "confidence_level", input.confidenceLevel);
     appendIfDefined(params, "schema_version", input.schemaVersion);
+    if (input.dataViewerAllowed !== undefined) params.set("data_viewer_allowed", String(input.dataViewerAllowed));
+    if (input.includeMyGroups !== undefined) params.set("include_my_groups", String(input.includeMyGroups));
     appendIfDefined(params, "valid_from", input.validFrom);
     appendIfDefined(params, "valid_to", input.validTo);
     appendIfDefined(params, "sort_field", input.sortField);
@@ -272,7 +274,21 @@ export class HttpTdeiOperations implements TdeiOperations {
       ? template.replace("{id}", encodeURIComponent(input.tdeiDatasetId))
       : template.replace("/{id}", "");
     const hasFiles = input.assets && Object.keys(input.assets).length > 0;
-    if (hasFiles || input.fields) {
+    if (hasFiles) {
+      // File bytes never go through MCP: return the client-side upload instruction
+      // (curl + `transfer`) instead of posting.
+      return (await this.mutations.jobUpload(
+        {
+          operation: input.operation,
+          path,
+          assets: input.assets as Record<string, DatasetAsset>,
+          ...(input.fields ? { fields: input.fields } : {}),
+          query: queryParams(input.query),
+        },
+        context,
+      )) as JobRecord;
+    }
+    if (input.fields) {
       const result = await this.mutations.postForm(
         path,
         { ...input.assets, ...input.fields },

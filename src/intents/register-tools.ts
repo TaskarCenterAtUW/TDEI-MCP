@@ -37,9 +37,17 @@ const findDatasetsSchema = z.object({
   city: z.string().trim().min(1).optional(),
   county: z.string().trim().min(1).optional(),
   region: z.string().trim().min(1).optional(),
+  dataViewerAllowed: z.boolean().optional(),
+  includeMyGroups: z.boolean().optional(),
   latest: z.boolean().optional(),
   latestPerName: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),
+});
+
+const compareDatasetsSchema = z.object({
+  tdeiDatasetIdA: z.string().trim().min(1).optional(),
+  tdeiDatasetIdB: z.string().trim().min(1).optional(),
+  entityTypes: z.array(z.string().trim().min(1)).max(40).optional(),
 });
 
 const listJobsSchema = z.object({
@@ -238,14 +246,21 @@ const spatialJoinSchema = z.object({
   targetDatasetId: z.string().trim().min(1).optional(),
   targetDimension: z.enum(["edge", "node", "zone"]).optional(),
   sourceDatasetId: z.string().trim().min(1).optional(),
-  sourceDimension: z.string().trim().min(1).optional(),
+  sourceDimension: z.enum(["edge", "node", "zone", "point", "line", "polygon", "extension"]).optional(),
   joinCondition: z.string().trim().min(1).optional(),
+  joinFilterTarget: z.string().trim().min(1).optional(),
+  joinFilterSource: z.string().trim().min(1).optional(),
+  aggregate: z.array(z.string().trim().min(1)).optional(),
+  assignmentMethod: z.enum(["default", "exclusive", "shared"]).optional(),
 });
 
 const unionSchema = z.object({
   tdeiDatasetIdOne: z.string().trim().min(1).optional(),
   tdeiDatasetIdTwo: z.string().trim().min(1).optional(),
-  proximity: z.number().positive().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  // Removed in API 5.0. Still accepted here only so a caller gets a clear error instead of a silent drop.
+  proximity: z.unknown().optional(),
+  entityFilters: z.unknown().optional(),
   confirm: z.boolean().optional(),
 });
 
@@ -429,6 +444,7 @@ export function registerSemanticTools(
   tool("tdei_get_dataset_details", D.getDatasetDetails, getDatasetDetailsSchema, (a, c) =>
     module.getDatasetDetails(a, c),
   );
+  tool("tdei_compare_datasets", D.compareDatasets, compareDatasetsSchema, (a, c) => module.compareDatasets(a, c));
   tool("tdei_get_tcat_qa_reports", D.getTcatQaReports, tcatQaReportsSchema, (a, c) => module.getTcatQaReports(a, c));
   tool("tdei_download_dataset", D.downloadDataset, downloadDatasetSchema, (a, c) => module.downloadDataset(a, c));
   tool("tdei_publish_dataset", D.publishDataset, publishDatasetSchema, (a, c) => module.publishDataset(a, c));
