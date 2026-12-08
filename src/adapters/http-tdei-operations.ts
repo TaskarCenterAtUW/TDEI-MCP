@@ -125,6 +125,8 @@ export class HttpTdeiOperations implements TdeiOperations {
     appendIfDefined(params, "derived_from_dataset_id", input.derivedFromDatasetId);
     appendIfDefined(params, "confidence_level", input.confidenceLevel);
     appendIfDefined(params, "schema_version", input.schemaVersion);
+    if (input.dataViewerAllowed !== undefined) params.set("data_viewer_allowed", String(input.dataViewerAllowed));
+    if (input.includeMyGroups !== undefined) params.set("include_my_groups", String(input.includeMyGroups));
     appendIfDefined(params, "valid_from", input.validFrom);
     appendIfDefined(params, "valid_to", input.validTo);
     appendIfDefined(params, "sort_field", input.sortField);

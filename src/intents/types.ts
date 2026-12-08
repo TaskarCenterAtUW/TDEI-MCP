@@ -60,6 +60,10 @@ export type IntentResult<T> =
 
 export interface FindDatasetsInput {
   place?: string;
+  /** Only datasets whose project group allows the data viewer (API data_viewer_allowed). */
+  dataViewerAllowed?: boolean;
+  /** Also include datasets from all project groups the caller belongs to (API include_my_groups). */
+  includeMyGroups?: boolean;
   bbox?: [number, number, number, number];
   dataType?: DataType;
   status?: DatasetStatus;

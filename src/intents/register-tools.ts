@@ -37,6 +37,8 @@ const findDatasetsSchema = z.object({
   city: z.string().trim().min(1).optional(),
   county: z.string().trim().min(1).optional(),
   region: z.string().trim().min(1).optional(),
+  dataViewerAllowed: z.boolean().optional(),
+  includeMyGroups: z.boolean().optional(),
   latest: z.boolean().optional(),
   latestPerName: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),

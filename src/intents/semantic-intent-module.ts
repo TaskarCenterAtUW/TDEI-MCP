@@ -181,6 +181,26 @@ function isUuidLikeDatasetId(value: string): boolean {
   return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(value);
 }
 
+/** Dataset-viewer access as the datasets API reports it (project_group.dataset_viewer_allowed). */
+interface ViewerAccess {
+  allowed: boolean | null;
+  note: string;
+}
+
+function viewerAccessOf(dataset: Record<string, unknown> | undefined): ViewerAccess {
+  const group = dataset?.project_group as Record<string, unknown> | undefined;
+  const flag = group?.dataset_viewer_allowed ?? dataset?.dataset_viewer_allowed;
+  if (typeof flag !== "boolean") {
+    return { allowed: null, note: "The datasets API did not report a viewer flag for this dataset." };
+  }
+  return {
+    allowed: flag,
+    note: flag
+      ? "Dataset viewer access is allowed; tdei_get_pm_tiles_url returns the PMTiles URL."
+      : "Dataset viewer access is off: tdei_get_pm_tiles_url returns no URL. A project group admin can turn it on with tdei_set_viewer_access.",
+  };
+}
+
 function readDatasetDataType(dataset: Record<string, unknown>): DataType | undefined {
   const raw = String(dataset.data_type ?? dataset.dataType ?? "").toLowerCase();
   if (raw.includes("flex")) return "flex";
@@ -596,6 +616,8 @@ export class SemanticIntentModule {
       | "collectionDate"
       | "confidenceLevel"
       | "schemaVersion"
+      | "dataViewerAllowed"
+      | "includeMyGroups"
       | "validFrom"
       | "validTo"
       | "city"
@@ -610,6 +632,8 @@ export class SemanticIntentModule {
       ...(input.collectionDate?.trim() ? { collectionDate: input.collectionDate.trim() } : {}),
       ...(input.confidenceLevel !== undefined ? { confidenceLevel: input.confidenceLevel } : {}),
       ...(input.schemaVersion?.trim() ? { schemaVersion: input.schemaVersion.trim() } : {}),
+      ...(input.dataViewerAllowed !== undefined ? { dataViewerAllowed: input.dataViewerAllowed } : {}),
+      ...(input.includeMyGroups !== undefined ? { includeMyGroups: input.includeMyGroups } : {}),
       ...(input.validFrom?.trim() ? { validFrom: input.validFrom.trim() } : {}),
       ...(input.validTo?.trim() ? { validTo: input.validTo.trim() } : {}),
       ...(input.city?.trim() ? { city: input.city.trim() } : {}),
@@ -1420,7 +1444,7 @@ export class SemanticIntentModule {
   async getDatasetDetails(
     input: { tdeiDatasetId: string; dataType?: FindDatasetsInput["dataType"] },
     context: RequestContext = {},
-  ): Promise<IntentResult<FindDatasetsData & { inclineNote: string }>> {
+  ): Promise<IntentResult<FindDatasetsData & { inclineNote: string; viewerAccess: ViewerAccess }>> {
     const id = input.tdeiDatasetId.trim();
     if (!id) {
       return {
@@ -1437,11 +1461,15 @@ export class SemanticIntentModule {
       },
       context,
     );
-    if (result.status !== "complete") return result as IntentResult<FindDatasetsData & { inclineNote: string }>;
+    if (result.status !== "complete")
+      return result as IntentResult<FindDatasetsData & { inclineNote: string; viewerAccess: ViewerAccess }>;
     return {
       status: "complete",
       data: {
         ...result.data,
+        viewerAccess: viewerAccessOf(
+          (result.data.selected ?? result.data.matches[0]?.dataset) as Record<string, unknown> | undefined,
+        ),
         inclineNote:
           "Incline presence is not in dataset metadata. Use tdei_check_dataset_incline (synchronous Sidewalk/incline tag-quality metric, one call per dataset id) for an automatic verdict; to add inclines, call tdei_tag_incline.",
       },
@@ -2968,7 +2996,9 @@ export class SemanticIntentModule {
   async getPmTilesUrl(
     input: TagInclineInput,
     context: RequestContext = {},
-  ): Promise<IntentResult<{ tdeiDatasetId: string; pmTilesUrl: string }>> {
+  ): Promise<
+    IntentResult<{ tdeiDatasetId: string; pmTilesUrl: string | null; viewerAccess?: string; message?: string }>
+  > {
     if (!input.tdeiDatasetId?.trim()) {
       return {
         status: "needs_input",
@@ -2977,16 +3007,43 @@ export class SemanticIntentModule {
       };
     }
     if (!this.dependencies.operations.getPmTilesUrl) return this.unsupported("getPmTilesUrl");
-    return {
-      status: "complete",
-      data: {
-        tdeiDatasetId: input.tdeiDatasetId.trim(),
-        pmTilesUrl: await this.dependencies.operations.getPmTilesUrl(
-          { tdeiDatasetId: input.tdeiDatasetId.trim() },
-          context,
-        ),
-      },
-    };
+    const tdeiDatasetId = input.tdeiDatasetId.trim();
+    try {
+      return {
+        status: "complete",
+        data: {
+          tdeiDatasetId,
+          pmTilesUrl: await this.dependencies.operations.getPmTilesUrl({ tdeiDatasetId }, context),
+        },
+      };
+    } catch (error) {
+      const status = (error as { status?: unknown } | undefined)?.status;
+      if (status === 403) {
+        return {
+          status: "complete",
+          data: {
+            tdeiDatasetId,
+            pmTilesUrl: null,
+            viewerAccess: "not_allowed",
+            message:
+              "Dataset viewer access is not allowed for this dataset (it is off at the dataset or project group level), so there is no PMTiles URL. " +
+              "A project group admin can turn it on with tdei_set_viewer_access (dataset) or portal_set_project_group_viewer_settings (project group), then call this tool again.",
+          },
+        };
+      }
+      if (status === 404) {
+        return {
+          status: "complete",
+          data: {
+            tdeiDatasetId,
+            pmTilesUrl: null,
+            message:
+              "No dataset with this tdeiDatasetId exists in this environment, so there is no PMTiles URL. Check the id and the environment.",
+          },
+        };
+      }
+      throw error;
+    }
   }
 
   async setViewerAccess(
