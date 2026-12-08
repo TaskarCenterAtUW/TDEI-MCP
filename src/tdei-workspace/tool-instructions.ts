@@ -12,7 +12,7 @@ import { shortWorkspaceOperationName } from "./operation-names.js";
  */
 
 const FILE_UPLOAD_HINT =
-  "MCP never accepts file bytes: ask for the absolute path of the file on the CLIENT machine, then execute the multipart curl yourself with your shell tool on that machine using $TDEI_TOKEN (never an embedded bearer).";
+  "MCP never accepts file bytes: ask for the absolute path of the file on the CLIENT machine and pass it in the file field (or file_path for upload_project_aoi). The tool sends nothing: it returns a ready client-side upload instruction, a curlCommand with the caller's bearer embedded plus a machine-readable `transfer` object (method, url, headers with Authorization: Bearer <redacted>, form_fields, file_field, file_path, content_type, accepted_extensions, max_bytes). Execute the curl on the client machine, or send `transfer` with your own token if you cannot run curl.";
 const JOB_HINT =
   "Creation/import is asynchronous: poll get_jobs_by_workspace_id / get_job_by_id (and the workspace's importStatus) until it completes before editing or configuring the workspace.";
 const DESTRUCTIVE = "Destructive: do this only when the user explicitly asks, and confirm the target first.";
@@ -118,7 +118,7 @@ const TDEI_WORKSPACE_TOOL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   get_changeset_adiff: `Augmented diff of one changeset id: use it to show what a contribution changed. ${REVIEW_CHANGESETS_HELP} To explain what changed between a workspace and its source dataset, compare the source lineage from get_workspace (tdeiRecordId, version) with the changesets involved; there is no whole-workspace diff endpoint, and the per-feature edits view (review or restore) is only in the Workspaces web UI.`,
   resolve_changeset: `Mark a changeset as reviewed (this is what Mark as Reviewed in the Workspaces review view calls). Only a validator or the workspace owner (lead) can; confirm the workspace and changeset id with the user first. Inspecting the changeset in detail is still easier in the web UI. ${REVIEW_CHANGESETS_HELP}`,
 
-  upload_project_aoi: FILE_UPLOAD_HINT,
+  upload_project_aoi: `Set the area of interest of a tasking project from GeoJSON (Polygon, MultiPolygon, Feature or FeatureCollection). Pass the GeoJSON inline as the body, or file_path with a GeoJSON file on the client machine. ${FILE_UPLOAD_HINT}`,
   reset_task: DESTRUCTIVE,
   reset_project: DESTRUCTIVE,
 };

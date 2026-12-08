@@ -45,7 +45,7 @@ export const TDEI_TOOL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   datasetTagRoad:
     "Query parameters source_dataset_id and target_dataset_id are both required. The target must be a pre-release dataset (a published target returns 400). Returns 202 with a job id.",
   "osw-union":
-    "JSON body tdei_dataset_id_one and tdei_dataset_id_two (both required, OSW datasets the user can access). Returns 202 with a job id; 404 for an unknown id.",
+    "Union 5.0. JSON body: tdei_dataset_id_one (DS1, default anchor) and tdei_dataset_id_two (DS2), both required and different; optional config (sections snap, dedup, connect, extensions; each {mode off|default|custom, proximity, rules}). The 4.x fields proximity and entity_filters are no longer accepted (400): put settings in config. With no config the datasets are combined unchanged. Distances 0 to 5 m, at most 15 rules per stage, config at most 64 KB, unknown keys rejected. Prefer tdei_union_datasets, which validates config and requires confirm:true. Returns 202 with a job id; 404 for an unknown id.",
   "osw-spatial-join":
     "JSON body: required target_dataset_id, source_dataset_id, target_dimension, source_dimension, join_condition (for example ST_Contains(ST_Buffer(geometry_target, 5), geometry_source)); optional join_filter_target, join_filter_source, aggregate, assignment_method. 400 for empty or invalid values or non-OSW datasets, 404 for unknown ids. Returns 202 with a job id.",
   job_download:
@@ -53,7 +53,7 @@ export const TDEI_TOOL_INSTRUCTIONS: Readonly<Record<string, string>> = {
     "job_id is required: if missing, ask which job to download or look it up with tdei_list_jobs. " +
     "Check tdei_list_jobs first and only download after the job status is COMPLETED (FAILED jobs have no useful output). " +
     "Pass file to fetch a non-output artifact, such as the Pathways-Convert job's per-level reference data. " +
-    "Returns a hands-free client-side curl command with the caller's bearer already embedded; execute it yourself with your shell tool on the CLIENT machine.",
+    "Returns a hands-free client-side curl command with the caller's bearer already embedded; execute it yourself with your shell tool on the CLIENT machine. The result also carries a machine-readable `transfer` object (direction download, method GET, url, headers with Authorization: Bearer <redacted>, response binary, suggested_filename) for clients that cannot run curl.",
 };
 
 /** Append the matching TDEI instruction to a discovered tool description. */

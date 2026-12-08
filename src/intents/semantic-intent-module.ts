@@ -7,6 +7,8 @@ import {
   defaultClientDownloadsDir,
   joinDownloadPath,
 } from "../adapters/binary-tdei-downloads.js";
+import { removedUnionFieldMessage, validateUnionConfig } from "./union-config.js";
+import { downloadTransfer, renderTransferCurl, TRANSFER_NOTE } from "../tdei-shared/transfer-spec.js";
 import { createHash } from "node:crypto";
 import { signInText } from "../mcp/errors.js";
 import type {
@@ -1942,6 +1944,7 @@ export class SemanticIntentModule {
     const apiUrl = (this.dependencies.apiUrl ?? process.env.TDEI_API_URL?.trim() ?? "").replace(/\/+$/, "");
     const bearer = (await this.resolveCurlToken(context)) ?? "$TDEI_TOKEN";
     const curlCommand = buildClientDownloadCurl(`${apiUrl}${apiPath}`, bearer, filePath);
+    const transfer = downloadTransfer({ url: `${apiUrl}${apiPath}`, suggestedFilename: filename });
     const dirNote = defaultedDir
       ? ` No folder was specified, so the command targets $HOME/Downloads expanded on the CLIENT machine (your Downloads folder on macOS/Linux, and in PowerShell on Windows); if the client shell is Windows cmd.exe — which does not expand $HOME — substitute the connected folder's absolute path for $HOME/Downloads before running.`
       : "";
@@ -1956,8 +1959,9 @@ export class SemanticIntentModule {
         method: "GET",
         path: apiPath,
         curlCommand,
+        transfer,
         instruction:
-          `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand}. ` +
+          `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand}. ${TRANSFER_NOTE} ` +
           (bearer === "$TDEI_TOKEN"
             ? `$TDEI_TOKEN must hold the caller's TDEI SSO bearer (sign in first). `
             : `The caller's TDEI bearer is already embedded; no export needed. `) +
@@ -1992,6 +1996,8 @@ export class SemanticIntentModule {
   }
 
   private jobFollowUp(operation: string, job: JobRecord): JobRecord {
+    // A file-based job is not launched yet: the result is the client-side upload instruction.
+    if (job.transfer !== undefined) return job;
     const rawJobId = job.job_id;
     const jobId = typeof rawJobId === "string" && rawJobId.trim() ? rawJobId.trim() : undefined;
     const resultPath = `/api/v1/job/download/${jobId ?? "<job_id>"}`;
@@ -2402,6 +2408,10 @@ export class SemanticIntentModule {
         source_dataset_id: input.sourceDatasetId,
         ...(input.sourceDimension?.trim() ? { source_dimension: input.sourceDimension.trim() } : {}),
         ...(input.joinCondition?.trim() ? { join_condition: input.joinCondition.trim() } : {}),
+        ...(input.joinFilterTarget?.trim() ? { join_filter_target: input.joinFilterTarget.trim() } : {}),
+        ...(input.joinFilterSource?.trim() ? { join_filter_source: input.joinFilterSource.trim() } : {}),
+        ...(input.aggregate && input.aggregate.length > 0 ? { aggregate: input.aggregate } : {}),
+        ...(input.assignmentMethod ? { assignment_method: input.assignmentMethod } : {}),
       },
       context,
     );
@@ -2417,6 +2427,20 @@ export class SemanticIntentModule {
         : []),
     ];
     if (missing.length > 0) return { status: "needs_input", missing, accepted: {} };
+    const removed = removedUnionFieldMessage(input as Record<string, unknown>);
+    if (removed) return { status: "unsupported", reason: removed };
+    if (input.config !== undefined) {
+      const problems = validateUnionConfig(input.config);
+      if (problems.length > 0) {
+        return { status: "unsupported", reason: `Invalid union config: ${problems.join("; ")}.` };
+      }
+    }
+    if (input.tdeiDatasetIdOne?.trim() === input.tdeiDatasetIdTwo?.trim()) {
+      return {
+        status: "unsupported",
+        reason: "tdei_dataset_id_one and tdei_dataset_id_two must be different datasets.",
+      };
+    }
     const guard = this.confirmGuard(
       input.confirm,
       "union two datasets",
@@ -2429,7 +2453,7 @@ export class SemanticIntentModule {
       {
         tdei_dataset_id_one: input.tdeiDatasetIdOne,
         tdei_dataset_id_two: input.tdeiDatasetIdTwo,
-        ...(input.proximity !== undefined ? { proximity: input.proximity } : {}),
+        ...(input.config !== undefined ? { config: input.config } : {}),
       },
       context,
     );
@@ -2776,6 +2800,22 @@ export class SemanticIntentModule {
       context,
     );
     const preview = text.slice(0, 4000);
+    const projectGroupId = input.projectGroupId.trim();
+    const apiUrl = (this.dependencies.apiUrl ?? process.env.TDEI_API_URL?.trim() ?? "").replace(/\/+$/, "");
+    const url = new URL(`${apiUrl}/api/v1/osw/dataset-viewer/feedbacks/download/${encodeURIComponent(projectGroupId)}`);
+    if (input.tdeiDatasetId?.trim()) url.searchParams.set("tdei_dataset_id", input.tdeiDatasetId.trim());
+    if (format) url.searchParams.set("format", format);
+    if (input.fromDate) url.searchParams.set("from_date", input.fromDate);
+    if (input.toDate) url.searchParams.set("to_date", input.toDate);
+    if (input.status) url.searchParams.set("status", input.status);
+    const geojson = format === "geojson";
+    const transfer = downloadTransfer({
+      url: url.toString(),
+      suggestedFilename: `feedbacks-${projectGroupId}.${geojson ? "geojson" : "csv"}`,
+      response: "csv",
+      contentType: geojson ? "application/geo+json" : "text/csv",
+    });
+    const bearer = await this.resolveCurlToken(context);
     return {
       status: "complete",
       data: {
@@ -2786,6 +2826,9 @@ export class SemanticIntentModule {
         apiOperation: "oswDatasetViewerFeedbacksDownload",
         method: "GET",
         path: "/api/v1/osw/dataset-viewer/feedbacks/download/{tdei_project_group_id}",
+        transfer,
+        curlCommand: `${renderTransferCurl(transfer, bearer).replace(/^curl -X GET /, "curl ")} -o "${transfer.suggested_filename}"`,
+        instruction: `To save the full export run curlCommand on the CLIENT machine, or send \`transfer\` with your own token. ${TRANSFER_NOTE}`,
       },
     };
   }

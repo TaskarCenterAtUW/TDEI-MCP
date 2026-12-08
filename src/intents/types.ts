@@ -1,3 +1,5 @@
+import type { TransferSpec } from "../tdei-shared/transfer-spec.js";
+
 export type DataType = "osw" | "flex" | "pathways";
 export type DatasetStatus = "All" | "Publish" | "Pre-Release";
 
@@ -423,14 +425,23 @@ export interface SpatialJoinInput {
   targetDatasetId?: string;
   targetDimension?: "edge" | "node" | "zone";
   sourceDatasetId?: string;
-  sourceDimension?: string;
+  sourceDimension?: "edge" | "node" | "zone" | "point" | "line" | "polygon" | "extension";
   joinCondition?: string;
+  joinFilterTarget?: string;
+  joinFilterSource?: string;
+  aggregate?: string[];
+  assignmentMethod?: "default" | "exclusive" | "shared";
 }
 
 export interface UnionDatasetsInput {
   tdeiDatasetIdOne?: string;
   tdeiDatasetIdTwo?: string;
-  proximity?: number;
+  /** Union 5.0 settings: sections snap, dedup, connect, extensions. Omitted: the datasets are combined unchanged. */
+  config?: Record<string, unknown>;
+  /** Removed in API 5.0; a value returns an error that points to `config`. */
+  proximity?: unknown;
+  /** Removed in API 5.0; a value returns an error that points to `config`. */
+  entityFilters?: unknown;
   confirm?: boolean;
 }
 
@@ -549,6 +560,10 @@ export interface DownloadFeedbacksData {
   apiOperation: "oswDatasetViewerFeedbacksDownload";
   method: "GET";
   path: "/api/v1/osw/dataset-viewer/feedbacks/download/{tdei_project_group_id}";
+  /** How to fetch the full export: the same request as data (`Bearer <redacted>`) and as curl. */
+  transfer: TransferSpec;
+  curlCommand: string;
+  instruction: string;
 }
 
 export interface DownloadDatasetInput {
@@ -582,6 +597,8 @@ export interface DownloadDatasetData {
   path: string;
   /** Ready-to-run client-side download command (client mode only). */
   curlCommand?: string;
+  /** The same download as data; its Authorization header is `Bearer <redacted>`. */
+  transfer?: TransferSpec;
   /** Server mode only: absolute path the MCP server wrote the ZIP to. */
   savedTo?: string;
   bytes?: number;
@@ -596,8 +613,10 @@ export interface ClientUploadInstruction {
   apiOperation: "validateDataset" | "uploadDataset";
   method: "POST";
   path: string;
-  /** Hands-free client-side upload command using $TDEI_TOKEN (never an embedded bearer). */
+  /** Hands-free client-side upload command (the caller's bearer is embedded; `$TDEI_TOKEN` when unknown). */
   curlCommand: string;
+  /** The same request as data; its Authorization header is `Bearer <redacted>`. */
+  transfer: TransferSpec;
   instruction: string;
 }
 

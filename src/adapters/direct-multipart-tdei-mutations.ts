@@ -8,12 +8,32 @@ import type {
   DatasetMetadata,
   RequestContext,
 } from "../intents/types.js";
+import {
+  contentTypeForPath,
+  renderTransferCurl,
+  TRANSFER_NOTE,
+  uploadTransfer,
+  type TransferSpec,
+} from "../tdei-shared/transfer-spec.js";
 import { assertSafeShellPath } from "./binary-tdei-downloads.js";
 import { TdeiHttpError } from "./tdei-http-error.js";
 
 type DatasetMutations = Required<Pick<TdeiOperations, "validateDataset" | "uploadDataset">>;
 
+export type { TransferSpec };
+
 const ALLOWED_UPLOAD_EXTENSIONS = new Set([".zip", ".json", ".geojson", ".osm", ".osc", ".xml"]);
+const ACCEPTED_EXTENSIONS = [...ALLOWED_UPLOAD_EXTENSIONS];
+
+/** Multipart file field and extra form fields for each file-based job (POST) the backend exposes. */
+const JOB_UPLOAD_FILE_FIELDS: Record<string, string> = {
+  sanitizeOswFile: "dataset",
+  oswOnDemandFormat: "file",
+  convertGtfsPathways: "dataset",
+  oswConfidenceCalculate: "file",
+  oswQualityCalculate: "file",
+  qualityMetricTag: "file",
+};
 
 export type MultipartFieldValue = string | DatasetAsset | { json: unknown; filename: string };
 
@@ -67,6 +87,12 @@ export class DirectMultipartTdeiMutations implements DatasetMutations {
     const bearer = await this.resolveCurlToken(context);
     const auth = bearer ?? "$TDEI_TOKEN";
     const curlCommand = `curl -X POST "${url}" -H "Authorization: Bearer ${auth}" -F "dataset=@${datasetPath}" -sS --fail-with-body -w "\\nHTTP_STATUS:%{http_code}\\n"`;
+    const transfer = uploadTransfer({
+      url,
+      fileField: "dataset",
+      filePath: datasetPath,
+      acceptedExtensions: ACCEPTED_EXTENSIONS,
+    });
     return {
       dataType: input.dataType,
       datasetPath,
@@ -74,13 +100,14 @@ export class DirectMultipartTdeiMutations implements DatasetMutations {
       method: "POST",
       path: `/${path}`,
       curlCommand,
+      transfer,
       instruction:
         `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand} ` +
         (bearer
           ? `The caller's TDEI bearer is already embedded; no export needed. `
           : `$TDEI_TOKEN must hold the caller's TDEI SSO bearer (sign in first). `) +
         `File bytes flow directly to the TDEI backend; the gateway is not a relay. ` +
-        `Then poll with tdei_list_jobs.`,
+        `${TRANSFER_NOTE} Then poll with tdei_list_jobs.`,
     };
   }
 
@@ -103,6 +130,22 @@ export class DirectMultipartTdeiMutations implements DatasetMutations {
     const curlCommand =
       `${curlMetadataStdin(input.metadata)}curl -X POST "${url.toString()}" -H "Authorization: Bearer ${auth}" ` +
       `-F "dataset=@${datasetPath}" ${metadataArg}${changesetArg} -sS --fail-with-body -w "\\nHTTP_STATUS:%{http_code}\\n"`;
+    const transfer = uploadTransfer({
+      url: url.toString(),
+      fileField: "dataset",
+      filePath: datasetPath,
+      formFileParts: {
+        metadata: {
+          filename: METADATA_PART_FILENAME,
+          content_type: "application/json",
+          content: JSON.stringify(input.metadata),
+        },
+      },
+      ...(input.changeset
+        ? { extraFiles: [{ field: "changeset", file_path: clientAssetPath(input.changeset, "changeset") }] }
+        : {}),
+      acceptedExtensions: ACCEPTED_EXTENSIONS,
+    });
     return {
       dataType: input.dataType,
       datasetPath,
@@ -110,13 +153,63 @@ export class DirectMultipartTdeiMutations implements DatasetMutations {
       method: "POST",
       path: `/${path}`,
       curlCommand,
+      transfer,
       instruction:
         `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand} ` +
         (bearer
           ? `The caller's TDEI bearer is already embedded; no export needed. `
           : `$TDEI_TOKEN must hold the caller's TDEI SSO bearer (sign in first). `) +
         `File bytes flow directly to the TDEI backend; the gateway is not a relay. ` +
-        `Then poll with tdei_list_jobs. The metadata JSON is piped into curl as a file part (metadata.json) because the endpoint requires a file upload; the command is for bash/zsh. In Windows PowerShell pipe the same JSON string into curl.exe instead of using printf.`,
+        `${TRANSFER_NOTE} Then poll with tdei_list_jobs. The metadata JSON is piped into curl as a file part (metadata.json) because the endpoint requires a file upload; the command is for bash/zsh. In Windows PowerShell pipe the same JSON string into curl.exe instead of using printf.`,
+    };
+  }
+
+  /**
+   * Instructions for a file-based job (convert, sanitize, confidence...): the
+   * file goes from the client straight to the TDEI backend, so this returns the
+   * curl command and its `transfer` twin instead of posting anything.
+   */
+  async jobUpload(
+    input: {
+      operation: string;
+      path: string;
+      assets: Record<string, DatasetAsset>;
+      fields?: Record<string, string>;
+      query?: URLSearchParams;
+    },
+    context: RequestContext,
+  ): Promise<Record<string, unknown>> {
+    const fileField = JOB_UPLOAD_FILE_FIELDS[input.operation];
+    const [assetName, asset] = Object.entries(input.assets)[0] ?? [];
+    if (!asset || !assetName) throw new Error(`"${input.operation}" needs a local file asset.`);
+    const field = fileField ?? assetName;
+    const filePath = clientAssetPath(asset, field);
+    const url = new URL(input.path, this.baseUrl);
+    if (input.query) url.search = input.query.toString();
+    const transfer = uploadTransfer({
+      url: url.toString(),
+      fileField: field,
+      filePath,
+      ...(input.fields && Object.keys(input.fields).length > 0 ? { formFields: input.fields } : {}),
+      acceptedExtensions: ACCEPTED_EXTENSIONS,
+      contentType: contentTypeForPath(filePath),
+    });
+    const bearer = await this.resolveCurlToken(context);
+    const curlCommand = renderTransferCurl(transfer, bearer);
+    return {
+      apiOperation: input.operation,
+      method: "POST",
+      path: `/${input.path}`,
+      datasetPath: filePath,
+      curlCommand,
+      transfer,
+      instruction:
+        `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand} ` +
+        (bearer
+          ? `The caller's TDEI bearer is already embedded; no export needed. `
+          : `$TDEI_TOKEN must hold the caller's TDEI SSO bearer (sign in first). `) +
+        `File bytes flow directly to the TDEI backend; the gateway is not a relay. ${TRANSFER_NOTE} ` +
+        `The response is the job_id: then poll with tdei_list_jobs.`,
     };
   }
 

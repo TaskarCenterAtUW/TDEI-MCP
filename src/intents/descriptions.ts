@@ -11,6 +11,9 @@ export const TDEI_PRESENTATION_INSTRUCTIONS =
   "When a result carries a pagination block, use it for 'showing X of Y' (returned/total) and follow hasMore exactly: true means at least one more row exists (pass page+1, or raise limit); false means the response is complete — never guess the end by waiting for a short page. " +
   "List endpoints also return X-Total-Count / X-Page-No / X-Page-Size response headers with a Link rel=\"next\" header only when another page exists: prefer that exact total for 'showing X of Y' and keep every active search filter when following the next page.";
 
+const TRANSFER_TOOL_NOTE =
+  "The result keeps the curlCommand and adds a `transfer` object (direction, method, url, headers with Authorization: Bearer <redacted>, form_fields, file_field, file_path, content_type, accepted_extensions, max_bytes, response; downloads add suggested_filename). A web client that cannot run curl performs the same request from `transfer` with its own token; the real bearer appears only in curlCommand.";
+
 const BASE_SEMANTIC_TOOL_DESCRIPTIONS = {
   findDatasets:
     "Find TDEI datasets from a natural-language place or bounding box. Use for requests such as 'get me the latest dataset for Seattle'. Searches dataset name first, then city, then forward-geocodes the place for a bbox search. Narrows by projectGroupId or serviceId when the user names a project group or service — pass BOTH when the user names both, the API ANDs them so the scan reads far fewer pages. A projectGroupId/serviceId search scans dataset pages newest-first and keeps the latest version of each dataset name (numeric version compare so 1.10 beats 1.9, newest upload as tie-break) and reports versionsAvailable, so 'latest datasets for <project group>' returns one row per name with no duplicate versions; pass latestPerName:false only when the user wants every version. This is the only implementation of the latest-unique-datasets rule — dependent flows (tdei_get_dataset_details, tdei_download_dataset, workspace creation) resolve their dataset through this tool and inherit it. Supports exact lookup via tdeiDatasetId (release-status follow-ups) and recent-upload filtering via uploadedAfter / uploadedWithinDays (the API has no uploaded_after: filtering is client-side on uploaded_timestamp, but date-filtered scans stop paging early once pages predate the cutoff, so 'datasets uploaded today' reads ~1 page instead of the whole group). Any further detail the user gives is pushed to the API as a server-side filter — always pass it through, never filter client-side: version, dataSource (3rdParty/TDEITools/InHouse), collectionMethod (manual/transform/generated/other), collectedBy, derivedFromDatasetId, collectionDate (datasets collected after), confidenceLevel (minimum 0-100), schemaVersion, validFrom, validTo, city, county, region. A place given together with projectGroupId/serviceId narrows the listing by dataset name server-side. Returns ambiguity instead of guessing a place. The datasets API (GET /api/v1/datasets) returns one page per call with the full match set described in X-Total-Count / X-Page-No / X-Page-Size response headers and a Link rel=\"next\" header only when another page exists (defaults page 1, size 10, max 50): report 'showing R of T' from that total (data.pagination.total) and keep every search filter when paging; an unfiltered listing (whole-world bbox, status All) also carries data.systemTotals {total, byType} from the data-metrics endpoint, so say 'showing R of T datasets in TDEI' with T and never present the page size as the total. Every complete result includes a markdown match table (#, name, version, tdei_dataset_id UUID, data_type, status) — always show that table to the user with a count summary instead of raw JSON, and reuse its UUIDs for follow-up actions (download, details, incline checks) without re-searching. Cache returned dataset IDs, names, project_group_id, service_id, and metadata in conversation memory to avoid redundant searches across follow-up turns.",
@@ -52,8 +55,14 @@ const BASE_SEMANTIC_TOOL_DESCRIPTIONS = {
   convertPathways:
     "Convert CAD drawings (DXF ZIP) or an ArcGIS service into a first-draft GTFS Pathways dataset. Returns a job_id.",
   selfMerge: "Self-merge spatial entities within one OSW dataset. Returns a job_id.",
-  spatialJoin: "Spatial join between two OSW datasets (target/source + dimensions + join condition). Returns a job_id.",
-  unionDatasets: "Union two OSW datasets (DS2 merged into DS1). Requires confirm:true. Returns a job_id.",
+  spatialJoin:
+    "Spatial join between two OSW datasets: pulls attributes of source features onto target features. Required by the API: targetDatasetId, targetDimension (edge, node, zone), sourceDatasetId, sourceDimension (edge, node, zone, point, line, polygon, extension; the API default is point) and joinCondition (for example ST_Contains(ST_Buffer(geometry_target, 5), geometry_source)). Optional: joinFilterTarget and joinFilterSource (attribute filters, for example \"highway='footway' AND footway='sidewalk'\"), aggregate (list of attribute aggregations to pull along), assignmentMethod (default, exclusive or shared: how a source feature that matches several targets is assigned). Returns a job_id.",
+  unionDatasets:
+    "Union two OSW datasets into one NEW dataset (API 5.0): tdeiDatasetIdOne (DS1, the default anchor whose nodes and edges stay) and tdeiDatasetIdTwo (DS2, moved onto DS1 or dropped where it duplicates DS1, everything else added); the two ids must differ. Requires confirm:true. Returns a job_id. " +
+    "Settings go in `config`, never at the top level. `proximity` and `entityFilters` (entity_filters) were removed in API 5.0: passing them returns an error that explains the replacement. With no `config` the output is simply the two datasets combined, unchanged: nothing is snapped, deduplicated or connected unless config says so. " +
+    'config has four optional sections: snap (join DS1 and DS2 nodes of one type within a distance), dedup (drop an edge that duplicates an anchor edge), connect (make junctions between two kinds of way) and extensions (merge zones, points, lines, polygons). snap, dedup and connect take {"mode": "off" | "default" | "custom", "proximity": metres, "rules": [...]}; extensions takes {"mode": "off" | "default", "points"|"lines"|"polygons"|"zones": {"enabled", "proximity", "min_overlap"}}. ' +
+    'Equivalent of the old proximity p: {"snap": {"mode": "default", "proximity": p}, "dedup": {"mode": "default", "proximity": p}, "connect": {"mode": "default", "proximity": p}, "extensions": {"mode": "default", "points": {"proximity": p}, "lines": {"proximity": p}}}. ' +
+    'Limits: distances 0 to 5 m (above 0 except snap), at most 15 rules per stage, config at most 64 KB, unknown sections and keys are rejected. A custom rule names its types with a built-in name (crossing, sidewalk, pedestrian, living_street, road, other) or a tag match such as {"highway": "footway"}; the first matching rule wins. The finished job\'s zip includes union_report.json with the effective config and per-rule counts.',
   cutDatasetBbox: "Cut a subgraph of an OSW dataset to a bounding box (osw/osm output). Returns a job_id.",
   tagRoad: "Tag sidewalks in a target dataset with the road network from a source dataset. Returns a job_id.",
   tagIncline:
@@ -140,4 +149,26 @@ function withWebUiHandoffs<T extends Record<string, string>>(base: T): T {
   return out as T;
 }
 
-export const SEMANTIC_TOOL_DESCRIPTIONS = withWebUiHandoffs(withWorkspaceNotes(BASE_SEMANTIC_TOOL_DESCRIPTIONS));
+/** Tools that move a file: the result also carries a machine-readable `transfer` next to the curl command. */
+const TRANSFER_KEYS = [
+  "validateDataset",
+  "uploadDataset",
+  "downloadDataset",
+  "sanitizeDataset",
+  "convertOsw",
+  "convertPathways",
+  "downloadFeedbacks",
+] as const;
+
+function withTransferNotes<T extends Record<string, string>>(base: T): T {
+  const out: Record<string, string> = { ...base };
+  for (const key of TRANSFER_KEYS) {
+    if (!(key in out)) continue;
+    out[key] = `${out[key]} ${TRANSFER_TOOL_NOTE}`;
+  }
+  return out as T;
+}
+
+export const SEMANTIC_TOOL_DESCRIPTIONS = withTransferNotes(
+  withWebUiHandoffs(withWorkspaceNotes(BASE_SEMANTIC_TOOL_DESCRIPTIONS)),
+);

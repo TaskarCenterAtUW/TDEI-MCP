@@ -5,6 +5,9 @@ import { workspaceOperationName } from "../tdei-workspace/operation-names.js";
 import { CompositeOpenApiClient, type OpenApiClientLike } from "./composite-client.js";
 import { userOperationName } from "./operation-names.js";
 
+/** Workspace operations whose JSON body can come from a client-side file (GeoJSON area of interest). */
+const WORKSPACE_FILE_BODY_OPERATIONS: ReadonlySet<string> = new Set(["upload_project_aoi"]);
+
 interface ClientInputs {
   config: Pick<ResolvedConfig, "apiUrl" | "specUrl" | "userApiUrl" | "userSpecUrl">;
   profile: TdeiServerProfile;
@@ -29,7 +32,9 @@ export function createOpenApiClient({
     apiUrl: config.apiUrl,
     specUrl: config.specUrl,
     headersProvider,
-    ...(profile === "workspace" ? { operationName: workspaceOperationName } : {}),
+    ...(profile === "workspace"
+      ? { operationName: workspaceOperationName, fileBodyOperations: WORKSPACE_FILE_BODY_OPERATIONS }
+      : {}),
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(loadSpec ? { loadSpec: () => loadSpec(config.specUrl) } : {}),
   });

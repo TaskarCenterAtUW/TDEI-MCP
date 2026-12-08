@@ -238,14 +238,21 @@ const spatialJoinSchema = z.object({
   targetDatasetId: z.string().trim().min(1).optional(),
   targetDimension: z.enum(["edge", "node", "zone"]).optional(),
   sourceDatasetId: z.string().trim().min(1).optional(),
-  sourceDimension: z.string().trim().min(1).optional(),
+  sourceDimension: z.enum(["edge", "node", "zone", "point", "line", "polygon", "extension"]).optional(),
   joinCondition: z.string().trim().min(1).optional(),
+  joinFilterTarget: z.string().trim().min(1).optional(),
+  joinFilterSource: z.string().trim().min(1).optional(),
+  aggregate: z.array(z.string().trim().min(1)).optional(),
+  assignmentMethod: z.enum(["default", "exclusive", "shared"]).optional(),
 });
 
 const unionSchema = z.object({
   tdeiDatasetIdOne: z.string().trim().min(1).optional(),
   tdeiDatasetIdTwo: z.string().trim().min(1).optional(),
-  proximity: z.number().positive().optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  // Removed in API 5.0. Still accepted here only so a caller gets a clear error instead of a silent drop.
+  proximity: z.unknown().optional(),
+  entityFilters: z.unknown().optional(),
   confirm: z.boolean().optional(),
 });
 

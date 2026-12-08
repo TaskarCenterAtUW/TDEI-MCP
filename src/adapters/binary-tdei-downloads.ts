@@ -1,4 +1,5 @@
 import type { RequestContext } from "../intents/types.js";
+import { downloadTransfer, TRANSFER_NOTE, type TransferSpec } from "../tdei-shared/transfer-spec.js";
 
 export interface BinaryDownloadOptions {
   baseUrl: string;
@@ -12,6 +13,8 @@ export interface DownloadInstruction {
   path: string;
   filename: string;
   curlCommand: string;
+  /** The same download as data; its Authorization header is `Bearer <redacted>`. */
+  transfer: TransferSpec;
   instruction: string;
 }
 
@@ -119,12 +122,13 @@ export class BinaryTdeiDownloads {
       path: `/${path}`,
       filename,
       curlCommand,
+      transfer: downloadTransfer({ url, suggestedFilename: filename }),
       instruction:
         `Execute this now with your shell tool on the CLIENT machine (no human step, do not ask the user to run it, do not save it to a script file): ${curlCommand} ` +
         (auth === "$TDEI_TOKEN"
           ? `with $TDEI_TOKEN set to the caller's TDEI SSO bearer (sign in first). `
           : `The caller's TDEI bearer is already embedded; no export needed. `) +
-        `File bytes flow directly from the TDEI backend to the client; the gateway is not a relay.`,
+        `File bytes flow directly from the TDEI backend to the client; the gateway is not a relay. ${TRANSFER_NOTE}`,
     };
   }
 
@@ -151,7 +155,7 @@ export class BinaryTdeiDownloads {
         return `api/v1/gtfs-pathways/${encodeURIComponent(requireId(input, "tdei_dataset_id"))}`;
       case "job-download":
       case "job_download":
-        return `api/v1/job/download/${encodeURIComponent(requireId(input, "job_id"))}`;
+        return `api/v1/job/download/${encodeURIComponent(requireId(input, "job_id"))}${query(input, ["file"])}`;
       default:
         throw new Error(`Binary download is not supported for tool "${tool}".`);
     }
