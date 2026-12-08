@@ -16,6 +16,21 @@ import { augmentWorkspaceToolDescription } from "./tool-instructions.js";
 /** Operations that are protocol plumbing, not user capabilities (health, OSM capabilities, catch-all proxy). */
 const WORKSPACE_PLUMBING_OPERATIONS = /^(health_check_|root__get|capabilities_|catch_all_)/;
 
+/**
+ * Workspace operations that are not GET but only check or preview and never write. They are advertised with
+ * `readOnlyHint` so a client can run them without approval. Verified against the Workspaces spec:
+ * check_workspace_name and check_workspace_create answer a yes/no, validate_tasks validates a boundary
+ * FeatureCollection, generate_grid is documented "preview, does NOT persist" (the client commits with save_tasks).
+ * GET checks such as validate_project_name are read-only already. Anything that creates a job or writes
+ * (save_tasks, create_*, reset_*, resolve_changeset) is deliberately absent.
+ */
+export const WORKSPACE_READ_ONLY_OPERATIONS: ReadonlySet<string> = new Set([
+  "check_workspace_name",
+  "check_workspace_create",
+  "validate_tasks",
+  "generate_grid",
+]);
+
 /** Register the TDEI Workspace (ws-backend) OpenAPI operations. There are no semantic tools to dedupe against. */
 export async function registerTdeiWorkspaceOpenApiTools(
   server: McpServer,
@@ -26,6 +41,7 @@ export async function registerTdeiWorkspaceOpenApiTools(
   const result = await registerOpenApiToolsForProfile(server, client, filter, onCall, {
     label: "workspace",
     augmentDescription: augmentWorkspaceToolDescription,
+    readOnlyOperations: WORKSPACE_READ_ONLY_OPERATIONS,
     catalogHidden: (name, f) =>
       WORKSPACE_PLUMBING_OPERATIONS.test(name) && !(f.mode === "allow" && f.allow.includes(name)),
   });

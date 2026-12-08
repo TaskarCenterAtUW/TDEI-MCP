@@ -7,6 +7,7 @@ import {
   defaultClientDownloadsDir,
   joinDownloadPath,
 } from "../adapters/binary-tdei-downloads.js";
+import { compareDatasetRecords, entityTotals, OSW_ENTITY_TYPES, type CompareResult } from "./compare-datasets.js";
 import { removedUnionFieldMessage, validateUnionConfig } from "./union-config.js";
 import { downloadTransfer, renderTransferCurl, TRANSFER_NOTE } from "../tdei-shared/transfer-spec.js";
 import { createHash } from "node:crypto";
@@ -1444,6 +1445,81 @@ export class SemanticIntentModule {
         inclineNote:
           "Incline presence is not in dataset metadata. Use tdei_check_dataset_incline (synchronous Sidewalk/incline tag-quality metric, one call per dataset id) for an automatic verdict; to add inclines, call tdei_tag_incline.",
       },
+    };
+  }
+
+  /**
+   * Compare two datasets from what the API reports: records, lineage, metadata, bounding box and (OSW) entity
+   * totals per type. Read-only; see COMPARE_LIMITS for what it cannot compare.
+   */
+  async compareDatasets(
+    input: { tdeiDatasetIdA?: string; tdeiDatasetIdB?: string; entityTypes?: string[] },
+    context: RequestContext = {},
+  ): Promise<IntentResult<CompareResult>> {
+    const idA = input.tdeiDatasetIdA?.trim() ?? "";
+    const idB = input.tdeiDatasetIdB?.trim() ?? "";
+    const missing = [
+      ...(idA ? [] : [{ field: "tdeiDatasetIdA", question: "Which dataset id is the first (source) dataset?" }]),
+      ...(idB ? [] : [{ field: "tdeiDatasetIdB", question: "Which dataset id is the second dataset to compare?" }]),
+    ];
+    if (missing.length > 0) return { status: "needs_input", missing, accepted: {} };
+    if (idA === idB) {
+      return { status: "unsupported", reason: "Pass two different dataset ids: a dataset always matches itself." };
+    }
+    const load = async (id: string): Promise<Record<string, unknown>> => {
+      const rows = await this.dependencies.operations.searchDatasets(
+        {
+          tdeiDatasetId: id,
+          status: "All",
+          sortField: "uploaded_timestamp",
+          sortOrder: "desc",
+          page: 1,
+          pageSize: 1,
+        },
+        context,
+      );
+      const found = rows.find((row) => readDatasetId(row as Record<string, unknown>) === id) ?? rows[0];
+      if (!found) throw new Error(`Dataset ${id} was not found or is not visible to this login.`);
+      return found as Record<string, unknown>;
+    };
+    const [datasetA, datasetB] = await Promise.all([load(idA), load(idB)]);
+    const typeA = readDatasetDataType(datasetA);
+    const typeB = readDatasetDataType(datasetB);
+    let countsA: Map<string, number> | undefined;
+    let countsB: Map<string, number> | undefined;
+    let countsUnavailable: string | undefined;
+    if (typeA !== typeB && typeA !== undefined && typeB !== undefined) {
+      countsUnavailable = `The datasets have different data types (${typeA} and ${typeB}), so their entities are not comparable.`;
+    } else if ((typeA ?? "osw") !== "osw") {
+      countsUnavailable = "Entity totals are only available for OSW datasets.";
+    } else if (!this.dependencies.operations.getTagQualityMetric) {
+      countsUnavailable = "This deployment cannot read the tag-quality metric.";
+    } else {
+      const types = input.entityTypes && input.entityTypes.length > 0 ? input.entityTypes : [...OSW_ENTITY_TYPES];
+      const tags = types.map((entity_type) => ({ entity_type, tags: ["surface"] }));
+      try {
+        const [rawA, rawB] = await Promise.all([
+          this.dependencies.operations.getTagQualityMetric({ tdeiDatasetId: idA, tags }, context),
+          this.dependencies.operations.getTagQualityMetric({ tdeiDatasetId: idB, tags }, context),
+        ]);
+        countsA = entityTotals(rawA);
+        countsB = entityTotals(rawB);
+      } catch (error) {
+        countsUnavailable = `The tag-quality metric failed (${error instanceof Error ? error.message : String(error)}); compared the dataset records only.`;
+      }
+    }
+    return {
+      status: "complete",
+      data: compareDatasetRecords({
+        idA,
+        idB,
+        datasetA,
+        datasetB,
+        dataType: typeA ?? typeB,
+        countsA,
+        countsB,
+        countsUnavailable,
+      }),
     };
   }
 

@@ -46,6 +46,7 @@ test("common semantic tools are discoverable and callable", async () => {
       "tdei_calculate_quality_intersection",
       "tdei_check_dataset_incline",
       "tdei_clone_dataset",
+      "tdei_compare_datasets",
       "tdei_convert_osw",
       "tdei_convert_pathways",
       "tdei_cut_dataset_bbox",

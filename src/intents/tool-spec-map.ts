@@ -68,6 +68,8 @@ export const TOOL_SPEC_BINDINGS: Readonly<Record<string, ToolSpecBinding>> = {
   },
   tdei_get_dataset_details: { ops: ["listDatasetFiles"], extraRequired: ["tdeiDatasetId"] },
   // Inventory reads every page of a project group/service; the group can come as id or name.
+  // Built from listDatasetFiles (records) and qualityMetricTag (OSW entity totals); no comparison endpoint exists.
+  tdei_compare_datasets: { ops: [], extraRequired: ["tdeiDatasetIdA", "tdeiDatasetIdB"] },
   tdei_get_tcat_qa_reports: {
     ops: ["listDatasetFiles"],
     oneOf: ["projectGroupId", "projectGroupName"],

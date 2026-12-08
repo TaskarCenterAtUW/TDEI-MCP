@@ -42,6 +42,12 @@ const findDatasetsSchema = z.object({
   limit: z.number().int().min(1).max(500).optional(),
 });
 
+const compareDatasetsSchema = z.object({
+  tdeiDatasetIdA: z.string().trim().min(1).optional(),
+  tdeiDatasetIdB: z.string().trim().min(1).optional(),
+  entityTypes: z.array(z.string().trim().min(1)).max(40).optional(),
+});
+
 const listJobsSchema = z.object({
   jobId: z.string().trim().min(1).optional(),
   projectGroupId: z.string().trim().min(1).optional(),
@@ -436,6 +442,7 @@ export function registerSemanticTools(
   tool("tdei_get_dataset_details", D.getDatasetDetails, getDatasetDetailsSchema, (a, c) =>
     module.getDatasetDetails(a, c),
   );
+  tool("tdei_compare_datasets", D.compareDatasets, compareDatasetsSchema, (a, c) => module.compareDatasets(a, c));
   tool("tdei_get_tcat_qa_reports", D.getTcatQaReports, tcatQaReportsSchema, (a, c) => module.getTcatQaReports(a, c));
   tool("tdei_download_dataset", D.downloadDataset, downloadDatasetSchema, (a, c) => module.downloadDataset(a, c));
   tool("tdei_publish_dataset", D.publishDataset, publishDatasetSchema, (a, c) => module.publishDataset(a, c));

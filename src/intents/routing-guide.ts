@@ -29,6 +29,10 @@ export const TOOL_ROUTING: readonly ToolRoute[] = [
   },
   { tool: "tdei_get_dataset_details", use: "details, release status or metadata of one dataset id" },
   {
+    tool: "tdei_compare_datasets",
+    use: "compare two datasets by id: does a clone, version copy or re-upload match its source (metadata, bounding box, lineage, OSW entity totals; not geometry)",
+  },
+  {
     tool: "tdei_get_tcat_qa_reports",
     use: "existing QA/QC report links and report detail for a project group or service; which datasets are missing a quality report",
   },

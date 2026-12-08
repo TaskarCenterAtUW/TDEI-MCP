@@ -48,6 +48,8 @@ export interface OpenApiProfileOptions {
   augmentDescription: (operationName: string, description: string | undefined) => string | undefined;
   /** Operations that are never exposed, even when allow-listed (for example credentials). */
   neverExposed?: ReadonlySet<string>;
+  /** Non-GET operations that only check or preview and never write; advertised as read-only. */
+  readOnlyOperations?: ReadonlySet<string>;
   /** Raw operations to keep out of the tool catalog (e.g. covered by semantic tools). */
   catalogHidden?: (name: string, filter: EndpointFilter) => boolean;
 }
@@ -68,6 +70,7 @@ export async function registerOpenApiToolsForProfile(
     isAllowed: (name, tags) => isToolAllowed(name, filter, tags ?? []),
     ...(profile.catalogHidden ? { catalogHidden: (name: string) => profile.catalogHidden!(name, filter) } : {}),
     augmentDescription: profile.augmentDescription,
+    ...(profile.readOnlyOperations ? { readOnlyOperations: profile.readOnlyOperations } : {}),
     ...(onCall ? { onCall } : {}),
     mapResult: (toolResult) => truncateResult(normalizeOpenApiToolResult(toolResult)),
     mapError: formatError,
