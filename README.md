@@ -442,6 +442,7 @@ Both transports expose the common semantic tools:
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tdei_find_datasets`                  | Find datasets by name, city, explicit bbox, configured place-to-bbox fallback, project group or service; project-group/service listings scan every page and return the latest unique version per dataset name (`latestPerName:false` shows every version). Also supports deterministic latest sorting, exact `tdeiDatasetId` lookup, and recent-upload filtering via `uploadedAfter`/`uploadedWithinDays`. |
 | `tdei_get_dataset_details`            | Dataset details by exact id (status/release); incline presence is not in metadata — use `tdei_check_dataset_incline` (sync Sidewalk/incline tag-quality metric) for an automatic verdict.                                                                                                                                                                                                                  |
+| `tdei_compare_datasets`               | Read-only comparison of two datasets: metadata, lineage, bounding box and (OSW) entity totals per type; geometry-level diffs are not available from the API. |
 | `tdei_get_tcat_qa_reports`            | Read-only QA/QC report inventory for a project group/service: scans every dataset page, keeps the latest version per dataset name, and returns the TCAT report links, report codes and pipeline/tract fields from `custom_metadata`, plus missing-report counts. Different from `tdei_generate_quality_report`, which creates a report job for one dataset.                                                |
 | `tdei_download_dataset`               | Build a hands-free client-side curl that downloads a dataset ZIP into the user-connected folder. The MCP server never writes files, touches bytes/tokens, or relays data: it resolves the id + data type and returns a `curlCommand` with the caller's own bearer already embedded. The assistant executes it on the client machine directly against the TDEI backend.                                     |
 | `tdei_get_my_identity`                | Identity/roles decoded from the SSO JWT (TDEI has no roles endpoint).                                                                                                                                                                                                                                                                                                                                      |
@@ -699,6 +700,12 @@ node --env-file=.env --import tsx src/index.ts
 ```
 
 The source entry point uses the same stdio protocol and still needs an MCP client for initialization and tool calls.
+
+## Workspace server extras
+
+The `workspace` profile also serves three hand-written tools next to the spec-derived ones (`src/tdei-workspace/extras-client.ts`): `get_team_join_link` (the team campaign code, read from `get_team_for_workspace`), `list_workspace_changesets` and `get_changeset` (read-only; the OSM-compatible changeset API under `/workspace/{id}/api/0.6/`, which has no reviewed/flagged field), plus a `confirm: true` guard on `update_workspace` when `overrideConflicts` is set. Pre-checks that only validate or preview (`check_workspace_name`, `check_workspace_create`, `validate_tasks`, `generate_grid`) are advertised read-only. Every tool that moves a file returns a client-side curl command plus a structured `transfer` object (`src/tdei-shared/transfer-spec.ts`); the real bearer appears only in the curl command.
+
+Dev, stage and prod parity is checked with `pnpm check:env-parity` (network required); known differences live in `docs/env-parity/allowed-differences.json`.
 
 ## Tool field lists
 
