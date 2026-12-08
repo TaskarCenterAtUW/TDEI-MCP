@@ -75,15 +75,17 @@ const TDEI_WORKSPACE_TOOL_INSTRUCTIONS: Readonly<Record<string, string>> = {
 
   check_workspace_name:
     "Checks whether a workspace title is available in a project group (requires title and tdeiProjectGroupId, a uuid). Returns {available}. Call before create_workspace and tell the user if the name is taken.",
-  check_workspace_create: `${pendingToolBanner()} Checks whether a workspace can be created for a type, project group and optional tdeiRecordId (dataset id). If canCreate is false, report the reason and stop; most often the user lacks access to the project group or dataset.`,
-  get_fixmes: `${pendingToolBanner()} Lists the fixmes of a workspace.`,
+  check_workspace_create: `Checks whether a workspace can be created for a type, project group and optional tdeiRecordId (dataset id). If canCreate is false, report the reason and stop; most often the user lacks access to the project group or dataset.`,
+  get_fixmes: "Lists the fixmes of a workspace.",
+  get_team_invite: `${pendingToolBanner()} What the Join Team screen shows for a team campaign code: workspace and team names, whether the campaign is active, and whether the caller is already in the project group or on the team. Needs workspace_id, team_id and the code (get it from get_team_join_link). Changes nothing.`,
 
   get_workspace_bbox:
     "Bounds of all workspace data: min_lat, min_lon, max_lat, max_lon (204/empty when the workspace never held a node). Step 1 of exporting a workspace to TDEI: no bounds means nothing to export. To export, the recommended way is the Workspaces web UI (see get_workspace); the runbook in the server instructions is only for when the user asks you to do it yourself.",
 
   get_workspace: `Get one workspace (includes tdeiRecordId/tdeiServiceId lineage, role and importStatus). Note externalAppAccess: ${EXTERNAL_APP_ACCESS_HELP} ${EXPORT_TO_TDEI_HELP}`,
   update_workspace:
-    `Update title, description, externalAppAccess, autoFlagReview (auto-flag contributor changesets for review) and overrideConflicts (edit-conflict handling: override = last edit wins, otherwise resolve per field). ` +
+    `Update title, description, externalAppAccess, autoFlagReview (auto-flag contributor changesets for review) and overrideConflicts. ` +
+    `overrideConflicts=true switches the workspace to "last edit wins": when two contributors change the same field of the same feature, the newest edit silently replaces the other instead of the conflict being resolved per field. It bypasses conflict resolution for the whole workspace and the replaced edits are not recoverable from here, so it is DANGEROUS: only set it when the user explicitly asks for it, explain that, and pass confirm: true; without confirm: true the call is refused and nothing changes. overrideConflicts=false or omitting it keeps per-field resolution. ` +
     `Only workspace owners and project-group POCs can change settings. ${EXTERNAL_APP_ACCESS_HELP} ${ASR_ENABLE_STEPS}`,
   delete_workspace: `${DESTRUCTIVE} Irreversible: confirm the workspace title with the user first.`,
 
@@ -96,14 +98,14 @@ const TDEI_WORKSPACE_TOOL_INSTRUCTIONS: Readonly<Record<string, string>> = {
   get_imagery_settings:
     "Returns the workspace's custom imagery definition (raw JSON, same schema as the ASR imagery list).",
   update_imagery_settings:
-    "Set custom imagery with a raw JSON definition that follows the ASR imagery-list schema; ask the user for the JSON and validate it first. Check the imagery source's access and attribution terms.",
+    "Set custom imagery with a raw JSON definition that follows the ASR imagery-list schema; ask the user for the JSON and validate it first. Check the imagery source's access and attribution terms. Only a raw JSON definition (an array) is accepted: the Workspaces API has no URL type for imagery (unlike update_long_quest_settings), so if the user only has a URL, say it cannot be set through the API yet and ask for the imagery JSON instead.",
 
   get_jobs_by_workspace_id:
     "Workspace jobs (import, creation, export-style processing): GET /api/v1/workspaces/{workspace_id}/jobs. Use whenever the previous task was a workspace create or workspace-related task (the job_id came from create_workspace, create_workspace_from_file, or any other workspace operation) — poll here, never with the core GET /api/v1/jobs API (tdei_list_jobs). Also use when the user explicitly asks for workspace jobs, workspace import status, or names a workspace job — job status otherwise defaults to the TDEI core job API (tdei_list_jobs). Poll after any async action and read the result when the job completes.",
   get_job_by_id:
     "One workspace job by id: GET /api/v1/workspaces/jobs/{job_id}. Use whenever the previous task was a workspace create or workspace-related task (the job_id came from a workspace operation) — never poll a workspace job_id with the core GET /api/v1/jobs API (tdei_list_jobs). Also use when the user explicitly asks for workspace jobs. Do not treat a job as finished until its status says so.",
 
-  get_privileged_workspace_members: `Lists privileged workspace members and their roles. ${ROLES_HELP}`,
+  get_privileged_workspace_members: `Lists privileged workspace members and their roles (lead, validator, ...). It is NOT the full member list: contributors who hold no privileged role are not in it, and the Workspaces API has no endpoint that lists every member (only per-team lists via get_members_in_workspace_team and tasking project roles via list_project_roles). Say that when asked for "all members" and answer from those sources, labelled as partial. ${ROLES_HELP}`,
   assign_member_role: `Assign a workspace role (lead, validator, contributor). ${ROLES_HELP} Confirm the user and role first.`,
   remove_member_role: `${DESTRUCTIVE}`,
 

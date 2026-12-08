@@ -2,6 +2,7 @@ import type { ResolvedConfig } from "../config.js";
 import { OpenApiMcpClient } from "../openapi/openapi-mcp-client.js";
 import type { TdeiServerProfile } from "../intents/server-instructions.js";
 import { workspaceOperationName } from "../tdei-workspace/operation-names.js";
+import { WorkspaceExtrasClient } from "../tdei-workspace/extras-client.js";
 import { CompositeOpenApiClient, type OpenApiClientLike } from "./composite-client.js";
 import { userOperationName } from "./operation-names.js";
 
@@ -38,6 +39,13 @@ export function createOpenApiClient({
     ...(fetchImpl ? { fetchImpl } : {}),
     ...(loadSpec ? { loadSpec: () => loadSpec(config.specUrl) } : {}),
   });
+  if (profile === "workspace") {
+    return new WorkspaceExtrasClient(primary, {
+      apiUrl: config.apiUrl,
+      headersProvider,
+      ...(fetchImpl ? { fetchImpl } : {}),
+    });
+  }
   if (profile !== "core" || !config.userApiUrl || !config.userSpecUrl) return primary;
   const user = new OpenApiMcpClient({
     apiUrl: config.userApiUrl,
