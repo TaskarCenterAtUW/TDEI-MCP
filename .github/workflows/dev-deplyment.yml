@@ -98,6 +98,9 @@ jobs:
           creds: ${{ secrets.TDEI_CORE_AZURE_CREDS }}
 
       - name: Store the sign-in secret on the Container App
+        # Experiment: Azure currently denies managedEnvironments/join on this call;
+        # the secret is already stored from earlier deploys, so do not block the deploy.
+        continue-on-error: true
         env:
           CONTAINER_APP_NAME: ${{ secrets.CONTAINER_APP_NAME }}
           RESOURCE_GROUP: GaussianRG
