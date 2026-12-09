@@ -68,6 +68,25 @@ test("without a database the admin page answers 503", async () => {
   }
 });
 
+test("a failing store answers 503 with its own message instead of throwing", async () => {
+  const failing = {
+    query: async () => {
+      throw new Error("connect ETIMEDOUT 10.0.0.1:5432");
+    },
+  } as unknown as pg.Pool;
+  const s = await serve(failing);
+  try {
+    const page = await get(`${s.url}/admin`, SEED_ADMIN);
+    assert.equal(page.status, 503);
+    assert.match(await page.text(), /Analytics store is unavailable/);
+    const api = await get(`${s.url}/admin/api/summary`, SEED_ADMIN);
+    assert.equal(api.status, 503);
+    assert.equal(((await api.json()) as { code: string }).code, "ANALYTICS_STORE_UNAVAILABLE");
+  } finally {
+    await s.close();
+  }
+});
+
 test("anonymous browsers go to sign-in and API callers get 401; non-admins get 403", skipWithoutDb, async () => {
   await withTestSchema(async (pool) => {
     const s = await serve(pool);
