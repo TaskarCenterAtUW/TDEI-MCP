@@ -54,18 +54,35 @@ function open(cookieHeader: string | undefined, secret: string, now: number): Co
 }
 
 /** Set-Cookie value for a signed admin session lasting 8 hours. */
-export function signAdminSession(email: string, secret: string, now = Date.now(), secure = false): string {
-  return seal({ k: "s", e: email.trim().toLowerCase(), exp: now + SESSION_MS }, secret, SESSION_MS, secure);
+export function signAdminSession(
+  email: string,
+  secret: string,
+  scope: string,
+  now = Date.now(),
+  secure = false,
+): string {
+  return seal({ k: "s", e: email.trim().toLowerCase(), b: scope, exp: now + SESSION_MS }, secret, SESSION_MS, secure);
 }
 
-/** The signed-in admin's lower-cased email, or undefined for a missing, tampered, expired or pending cookie. */
+/**
+ * The signed-in admin's lower-cased email, or undefined for a missing, tampered, expired or pending cookie,
+ * or one signed in for a different server (`scope` is the admin path). Each environment has its own identity provider.
+ */
 export function readAdminSession(
   cookieHeader: string | undefined,
   secret: string,
+  scope: string,
   now = Date.now(),
 ): string | undefined {
   const payload = open(cookieHeader, secret, now);
-  return payload?.k === "s" ? payload.e : undefined;
+  return payload?.k === "s" && payload.b === scope ? payload.e : undefined;
+}
+
+/** True for a Host header that names this machine only (guards the local shared-login path against DNS rebinding). */
+export function isLoopbackHost(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  const host = hostHeader.startsWith("[") ? hostHeader.slice(0, hostHeader.indexOf("]") + 1) : hostHeader.split(":")[0];
+  return host === "127.0.0.1" || host === "localhost" || host === "[::1]";
 }
 
 /** Starts the browser SSO sign-in for the admin page: the same preflight page as an MCP client sign-in. */
@@ -133,7 +150,7 @@ export async function adminCallbackResult(input: {
       headers: {
         Location: input.adminPath,
         "Cache-Control": "no-store",
-        "Set-Cookie": signAdminSession(email, input.secret, now, input.secure),
+        "Set-Cookie": signAdminSession(email, input.secret, input.adminPath, now, input.secure),
       },
       body: "",
     };
@@ -144,6 +161,8 @@ export async function adminCallbackResult(input: {
 
 export interface AdminIdentityDeps {
   secret: string;
+  /** The admin path of this server; a session cookie must have been issued for it. */
+  scope: string;
   /** Validates a bearer token and returns its email. */
   validateBearer: (bearer: string) => Promise<string | undefined>;
   /** The process-wide login's email on a non-gateway loopback server. */
@@ -155,7 +174,7 @@ export async function resolveAdminEmail(
   req: { cookieHeader?: string | undefined; authorization?: string | undefined },
   deps: AdminIdentityDeps,
 ): Promise<string | undefined> {
-  const fromCookie = readAdminSession(req.cookieHeader, deps.secret);
+  const fromCookie = readAdminSession(req.cookieHeader, deps.secret, deps.scope);
   if (fromCookie) return fromCookie;
   const bearer = /^Bearer (.+)$/.exec((req.authorization ?? "").trim())?.[1]?.trim();
   if (bearer) {

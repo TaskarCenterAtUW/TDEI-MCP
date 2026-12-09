@@ -10,7 +10,10 @@ import { skipWithoutDb, withTestSchema } from "./helpers/analytics-db.js";
 
 const SEED_ADMIN = "pradeepcgudipati@gmail.com";
 
-async function serve(pool: pg.Pool | undefined): Promise<{ url: string; close(): Promise<void> }> {
+async function serve(
+  pool: pg.Pool | undefined,
+  audit?: (entry: Record<string, unknown>) => void,
+): Promise<{ url: string; close(): Promise<void> }> {
   const server: Server = createServer((req, res) => {
     handleAdminRequest(req, res, {
       pool,
@@ -19,6 +22,7 @@ async function serve(pool: pg.Pool | undefined): Promise<{ url: string; close():
       secret: "s".repeat(40),
       apiUrl: "https://api-dev.tdei.us",
       secure: false,
+      ...(audit ? { audit } : {}),
       resolveEmail: async (r) => {
         const v = r.headers["x-test-email"];
         return typeof v === "string" ? v : undefined;
@@ -228,4 +232,32 @@ test("the page escapes client names, emails and tool names", () => {
   assert.ok(!html.includes('a"@x.com'));
   assert.ok(html.includes("&lt;img src=x onerror=1&gt;"));
   assert.ok(html.includes("Content-Security-Policy") === false, "CSP is a header, not markup");
+});
+
+test("every role grant and revoke writes an audit entry with actor, target and env", skipWithoutDb, async () => {
+  await withTestSchema(async (pool) => {
+    const entries: Array<Record<string, unknown>> = [];
+    const s = await serve(pool, (e) => entries.push(e));
+    const post = (path: string, body: unknown) =>
+      fetch(`${s.url}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-email": SEED_ADMIN, origin: s.url },
+        body: JSON.stringify(body),
+      });
+    try {
+      await post("/admin/api/roles/grant", { email: "New@X.com", env: "dev" });
+      await post("/admin/api/roles/revoke", { email: "new@x.com", env: "dev" });
+      await post("/admin/api/roles/revoke", { email: SEED_ADMIN, env: "*" });
+      assert.deepEqual(
+        entries.map((e) => [e.action, e.actor, e.target, e.env, e.outcome]),
+        [
+          ["grant", SEED_ADMIN, "new@x.com", "dev", "ok"],
+          ["revoke", SEED_ADMIN, "new@x.com", "dev", "ok"],
+          ["revoke", SEED_ADMIN, SEED_ADMIN, "*", "last_admin"],
+        ],
+      );
+    } finally {
+      await s.close();
+    }
+  });
 });

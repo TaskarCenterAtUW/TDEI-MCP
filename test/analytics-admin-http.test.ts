@@ -2,7 +2,9 @@ import { strict as assert } from "node:assert";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import test from "node:test";
+import pg from "pg";
 
 process.env.TDEI_SESSION_DIR = mkdtempSync(join(tmpdir(), "tdei-admin-http-sessions-"));
 
@@ -42,5 +44,35 @@ test("with a database, an anonymous browser is sent to the admin sign-in", skipW
     setRecorder(undefined);
     delete process.env.TDEI_ANALYTICS_DATABASE_URL;
     await closeAnalyticsDb();
+  }
+});
+
+test("the server applies the migrations at start, before any tool call", skipWithoutDb, async () => {
+  const admin = new pg.Pool({ connectionString: TEST_DB_URL as string, max: 1 });
+  const schema = `t_boot_${randomBytes(4).toString("hex")}`;
+  await admin.query(`create schema ${schema}`);
+  process.env.TDEI_ANALYTICS_DATABASE_URL = `${TEST_DB_URL}${(TEST_DB_URL as string).includes("?") ? "&" : "?"}options=${encodeURIComponent(`-c search_path=${schema}`)}`;
+  setRecorder(undefined);
+  const handle = await serveTestHttp({ gatewaySlug: "tdei-core-dev" });
+  try {
+    let found = false;
+    for (let i = 0; i < 40 && !found; i++) {
+      const r = await admin.query(
+        "select 1 from information_schema.tables where table_schema = $1 and table_name = 'roles'",
+        [schema],
+      );
+      found = (r.rowCount ?? 0) > 0;
+      if (!found) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(found, true, "roles table should exist shortly after start");
+    const res = await fetch(`${handle.url}/tdei-core-dev/admin`, { redirect: "manual" });
+    assert.equal(res.status, 302);
+  } finally {
+    await handle.close();
+    setRecorder(undefined);
+    delete process.env.TDEI_ANALYTICS_DATABASE_URL;
+    await closeAnalyticsDb();
+    await admin.query(`drop schema ${schema} cascade`);
+    await admin.end();
   }
 });

@@ -27,6 +27,8 @@ export interface AdminContext {
   apiUrl: string;
   secure: boolean;
   resolveEmail: (req: IncomingMessage) => Promise<string | undefined>;
+  /** Receives one entry per role grant or revoke. Defaults to a JSON line on stderr. */
+  audit?: (entry: Record<string, unknown>) => void;
 }
 
 const ENVS = ["dev", "stage", "prod"];
@@ -228,15 +230,28 @@ export async function handleAdminRequest(
         if (asForm) redirect(res, `${ctx.adminBase}?notice=${notice}`);
         else json(res, status, payload);
       };
+      const audit = (action: string, outcome: string): void =>
+        (ctx.audit ?? ((entry) => console.error(JSON.stringify(entry))))({
+          event: "analytics_role_change",
+          at: new Date().toISOString(),
+          action,
+          actor: email,
+          target,
+          env,
+          outcome,
+        });
       if (sub.endsWith("/grant")) {
         await grantRole(pool, { email: target, role: "admin", env, grantedBy: email });
+        audit("grant", "ok");
         done("granted", 200, { ok: true });
       } else {
         try {
           await revokeRole(pool, { email: target, role: "admin", env });
+          audit("revoke", "ok");
           done("revoked", 200, { ok: true });
         } catch (error) {
           if (error instanceof Error && error.message === "LAST_ADMIN") {
+            audit("revoke", "last_admin");
             done("last_admin", 409, { code: "LAST_ADMIN", message: "Cannot revoke the last all-environments admin." });
           } else throw error;
         }

@@ -5,11 +5,11 @@ import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@model
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
 import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
 import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
-import { adminCallbackResult, resolveAdminEmail } from "./analytics/admin-auth.js";
+import { adminCallbackResult, isLoopbackHost, resolveAdminEmail } from "./analytics/admin-auth.js";
 import { handleAdminRequest } from "./analytics/admin-routes.js";
 import { analyticsConfig } from "./analytics/config.js";
 import { startCompaction } from "./analytics/compaction.js";
-import { getPool } from "./analytics/db.js";
+import { getPool, runMigrations } from "./analytics/db.js";
 import { getRecorder, initRecorder } from "./analytics/recorder.js";
 import { createHttpSemanticServer, createReadyHttpSemanticServer } from "./http-semantic-server.js";
 import { renderStatusPage } from "./http-status-page.js";
@@ -654,6 +654,7 @@ export async function serveHttp(
                 { cookieHeader: req.headers.cookie, authorization: req.headers.authorization },
                 {
                   secret,
+                  scope: adminBase,
                   validateBearer: async (bearer) => {
                     try {
                       await injectAccessToken(bearer).validateToken({
@@ -665,7 +666,10 @@ export async function serveHttp(
                       return undefined;
                     }
                   },
-                  sharedEmail: sharedSession ? () => sessionAuth.getIdentity()?.email : undefined,
+                  sharedEmail:
+                    sharedSession && isLoopbackHost(request.headers.host)
+                      ? () => sessionAuth.getIdentity()?.email
+                      : undefined,
                 },
               ),
           });
@@ -995,6 +999,12 @@ export async function serveHttp(
   specRefreshTimer?.unref();
   initRecorder()?.start();
   const analyticsUrl = analyticsConfig().databaseUrl;
+  // Create or update the tables now, so the admin page works before the first tool call.
+  if (analyticsUrl) {
+    runMigrations(getPool(analyticsUrl)).catch((error: unknown) =>
+      console.error(`[analytics] migrations failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  }
   const stopCompaction = analyticsUrl ? startCompaction(getPool(analyticsUrl), (m) => console.error(m)) : undefined;
   const close = async (): Promise<void> => {
     if (specRefreshTimer) clearInterval(specRefreshTimer);

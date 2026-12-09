@@ -178,3 +178,32 @@ test("integration: rows land in Postgres with bigint sizes", skipWithoutDb, asyn
     assert.equal(Number(again.rows[0].calls), 3);
   });
 });
+
+test("a rolled-back flush does not leave phantom dimension ids in the cache", async () => {
+  const captured: Captured[] = [];
+  let failUsageOnce = true;
+  const pool: PoolLike = {
+    async connect() {
+      return {
+        async query(sql: string, params: unknown[] = []) {
+          captured.push({ sql, params });
+          if (/insert into usage_hourly/.test(sql) && failUsageOnce) {
+            failUsageOnce = false;
+            throw new Error("deadlock");
+          }
+          if (/returning id, (email|name)/.test(sql)) {
+            return { rows: (params[0] as string[]).map((name, i) => ({ id: i + 1, key: name })) };
+          }
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+  const rec = new UsageRecorder(pool, { flushMs: 1000, maxKeys: 100 });
+  rec.recordCall(base);
+  await rec.flush();
+  await rec.flush();
+  const userInserts = captured.filter((c) => /insert into analytics_users/.test(c.sql));
+  assert.equal(userInserts.length, 2, "the user row must be inserted again after the rollback");
+});

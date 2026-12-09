@@ -221,10 +221,12 @@ export class UsageRecorder {
     if (dropped > 0) this.log(`[analytics] dropped ${dropped} aggregated rows while the database is unavailable`);
   }
 
+  /** Resolves ids for `names`; ids created by this write go in `fresh` and enter the cache only after commit. */
   private async dimension(
     client: DbClient,
     kind: "users" | "tools" | "clients",
     names: string[],
+    fresh: Map<string, number>,
   ): Promise<Map<string, number>> {
     const cache = this.ids[kind];
     const missing = [...new Set(names)].filter((n) => !cache.has(n));
@@ -234,9 +236,9 @@ export class UsageRecorder {
           ? "insert into analytics_users(email) select unnest($1::text[]) on conflict (email) do update set last_seen = now() returning id, email as key"
           : `insert into analytics_${kind}(name) select unnest($1::text[]) on conflict (name) do update set name = excluded.name returning id, name as key`;
       const res = await client.query(sql, [missing]);
-      for (const row of res.rows) cache.set(String(row.key), Number(row.id));
+      for (const row of res.rows) fresh.set(String(row.key), Number(row.id));
     }
-    return cache;
+    return new Map([...cache, ...fresh]);
   }
 
   private async write(calls: Map<string, Counter>, logins: Map<string, LoginCounter>): Promise<void> {
@@ -245,19 +247,26 @@ export class UsageRecorder {
       await client.query("begin");
       const callRows = [...calls.values()];
       const loginRows = [...logins.values()];
-      const users = await this.dimension(client, "users", [
-        ...callRows.map((c) => c.email),
-        ...loginRows.map((l) => l.email),
-      ]);
+      const freshUsers = new Map<string, number>();
+      const freshTools = new Map<string, number>();
+      const freshClients = new Map<string, number>();
+      const users = await this.dimension(
+        client,
+        "users",
+        [...callRows.map((c) => c.email), ...loginRows.map((l) => l.email)],
+        freshUsers,
+      );
       const tools = await this.dimension(
         client,
         "tools",
         callRows.map((c) => c.tool),
+        freshTools,
       );
       const clients = await this.dimension(
         client,
         "clients",
         callRows.map((c) => c.client),
+        freshClients,
       );
       if (callRows.length > 0) {
         await client.query(
@@ -312,6 +321,9 @@ export class UsageRecorder {
         );
       }
       await client.query("commit");
+      for (const [name, id] of freshUsers) this.ids.users.set(name, id);
+      for (const [name, id] of freshTools) this.ids.tools.set(name, id);
+      for (const [name, id] of freshClients) this.ids.clients.set(name, id);
     } catch (error) {
       await client.query("rollback").catch(() => {});
       throw error;
