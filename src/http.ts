@@ -5,6 +5,9 @@ import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@model
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
 import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
 import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
+import { analyticsConfig } from "./analytics/config.js";
+import { startCompaction } from "./analytics/compaction.js";
+import { getPool } from "./analytics/db.js";
 import { getRecorder, initRecorder } from "./analytics/recorder.js";
 import { createHttpSemanticServer, createReadyHttpSemanticServer } from "./http-semantic-server.js";
 import { renderStatusPage } from "./http-status-page.js";
@@ -940,8 +943,11 @@ export async function serveHttp(
       : undefined;
   specRefreshTimer?.unref();
   initRecorder()?.start();
+  const analyticsUrl = analyticsConfig().databaseUrl;
+  const stopCompaction = analyticsUrl ? startCompaction(getPool(analyticsUrl), (m) => console.error(m)) : undefined;
   const close = async (): Promise<void> => {
     if (specRefreshTimer) clearInterval(specRefreshTimer);
+    stopCompaction?.();
     await getRecorder()?.stop();
     await sessionOpenApiClient.close().catch(() => undefined);
     await new Promise<void>((resolve) => server.close(() => resolve()));
