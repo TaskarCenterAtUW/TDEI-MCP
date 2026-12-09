@@ -86,6 +86,33 @@ const varName = (slug) => slug.replace(/[^a-zA-Z0-9_]/g, "_");
 // so a literal hostname never blocks nginx startup on DNS. In --direct
 // (single-container) mode there is no Docker DNS, so targets are plain
 // 127.0.0.1:port literals with no resolver needed.
+const first = servers[0];
+
+// Bare /admin on the gateway proxies to the first child's admin page
+// (/<first-slug>/admin), which can already show every environment for a
+// *-admin via ?env=all. Without this, bare /admin 404s at nginx while
+// /<slug>/admin works.
+const bareAdminDirect = first
+  ? `    # bare /admin -> first child's admin page (/<slug>/admin serves all envs for *-admins)
+    location = /admin {
+        return 302 /admin/;
+    }
+    location ^~ /admin/ {
+        proxy_pass http://${upstreamHost}:${first.port}/${first.slug}/admin/;
+    }`
+  : "";
+const bareAdminVariable = first
+  ? `    # bare /admin -> first child's admin page (/<slug>/admin serves all envs for *-admins)
+    location = /admin {
+        return 302 /admin/;
+    }
+    location ^~ /admin/ {
+        set $tdei_upstream_${varName(first.slug)} ${upstreamHost}:${first.port};
+        rewrite ^/admin/(.*)$ /${first.slug}/admin/$1 break;
+        proxy_pass http://$tdei_upstream_${varName(first.slug)};
+    }`
+  : "";
+
 const locations = servers
   .map((s) => {
     if (direct) {
@@ -234,6 +261,8 @@ ${resolverBlock}    client_max_body_size 25m;
     proxy_send_timeout 3600s;
 
 ${locations}
+
+${direct ? bareAdminDirect : bareAdminVariable}
 
 ${callbackLocation}
 
