@@ -14,7 +14,12 @@ const jwt = (claims: Record<string, unknown>) => `${enc({ alg: "none" })}.${enc(
 const cookieOf = (setCookie: string | undefined) => (setCookie ?? "").split(";")[0] ?? "";
 
 test("a pending sign-in cookie is not a session", () => {
-  const start = adminLoginStart({ apiUrl: "https://api-dev.tdei.us", secret: SECRET, secure: false });
+  const start = adminLoginStart({
+    apiUrl: "https://api-dev.tdei.us",
+    secret: SECRET,
+    secure: false,
+    adminPath: "/admin",
+  });
   assert.equal(readAdminSession(cookieOf(start.headers["Set-Cookie"]), SECRET), undefined);
 });
 
@@ -33,14 +38,19 @@ test("a tampered, expired or differently signed session is rejected", () => {
 });
 
 test("admin sign-in start serves the SSO preflight page and a pending cookie", () => {
-  const res = adminLoginStart({ apiUrl: "https://api-dev.tdei.us", secret: SECRET, secure: true });
+  const res = adminLoginStart({ apiUrl: "https://api-dev.tdei.us", secret: SECRET, secure: true, adminPath: "/admin" });
   assert.equal(res.status, 200);
   assert.match(res.headers["Set-Cookie"] ?? "", /tdei_admin=.*HttpOnly.*Secure/);
   assert.match(res.body, /sso-redirect/);
 });
 
 test("the callback with a pending cookie sets the admin session and redirects to the admin page", async () => {
-  const start = adminLoginStart({ apiUrl: "https://api-dev.tdei.us", secret: SECRET, secure: false });
+  const start = adminLoginStart({
+    apiUrl: "https://api-dev.tdei.us",
+    secret: SECRET,
+    secure: false,
+    adminPath: "/tdei-core-dev/admin",
+  });
   const res = await adminCallbackResult({
     url: new URL("https://gw.example/tdei-core-dev/auth/callback?code=c&state=s"),
     cookieHeader: cookieOf(start.headers["Set-Cookie"]),
@@ -69,7 +79,12 @@ test("the callback without a pending cookie is not an admin sign-in", async () =
 });
 
 test("a failed code exchange or a token without an email gives a 401 page and no session", async () => {
-  const start = adminLoginStart({ apiUrl: "https://api-dev.tdei.us", secret: SECRET, secure: false });
+  const start = adminLoginStart({
+    apiUrl: "https://api-dev.tdei.us",
+    secret: SECRET,
+    secure: false,
+    adminPath: "/admin",
+  });
   const base = {
     url: new URL("https://gw.example/auth/callback?code=c&state=s"),
     cookieHeader: cookieOf(start.headers["Set-Cookie"]),
@@ -104,4 +119,24 @@ test("resolveAdminEmail prefers the session cookie, then a validated bearer, the
   assert.equal(await resolveAdminEmail({ authorization: "Bearer bad" }, deps), undefined);
   assert.equal(await resolveAdminEmail({}, deps), "shared@x.com");
   assert.equal(await resolveAdminEmail({}, { ...deps, sharedEmail: undefined }), undefined);
+});
+
+test("a pending sign-in belongs to the server that started it", async () => {
+  const start = adminLoginStart({
+    apiUrl: "https://api-dev.tdei.us",
+    secret: SECRET,
+    secure: false,
+    adminPath: "/tdei-core-dev/admin",
+  });
+  const res = await adminCallbackResult({
+    url: new URL("https://gw.example/auth/callback?code=c&state=s"),
+    cookieHeader: cookieOf(start.headers["Set-Cookie"]),
+    secret: SECRET,
+    secure: false,
+    adminPath: "/tdei-workspace-dev/admin",
+    exchangeCode: async () => {
+      throw new Error("must not exchange on another server");
+    },
+  });
+  assert.equal(res, undefined);
 });

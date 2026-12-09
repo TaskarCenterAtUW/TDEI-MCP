@@ -114,6 +114,10 @@ const locations = servers
     }
     location ^~ /${s.slug}/oauth/ {
         proxy_pass http://${target};
+    }
+    # usage analytics admin page (role-protected in the app)
+    location ^~ /${s.slug}/admin {
+        proxy_pass http://${target};
     }`;
     }
     const v = `tdei_upstream_${varName(s.slug)}`;
@@ -147,6 +151,11 @@ const locations = servers
         proxy_pass http://$${v};
     }
     location ^~ /${s.slug}/oauth/ {
+        set $${v} ${target};
+        proxy_pass http://$${v};
+    }
+    # usage analytics admin page (role-protected in the app)
+    location ^~ /${s.slug}/admin {
         set $${v} ${target};
         proxy_pass http://$${v};
     }`;

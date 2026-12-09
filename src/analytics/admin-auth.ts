@@ -12,6 +12,8 @@ const PENDING_MS = 10 * 60 * 1000;
 interface CookiePayload {
   k: "p" | "s";
   e?: string;
+  /** Admin path a pending sign-in belongs to, so only the server that started it finishes it. */
+  b?: string;
   exp: number;
 }
 
@@ -71,6 +73,7 @@ export function adminLoginStart(input: {
   apiUrl: string;
   secret: string;
   secure: boolean;
+  adminPath: string;
   now?: number;
 }): OAuthHttpResult {
   const now = input.now ?? Date.now();
@@ -80,7 +83,7 @@ export function adminLoginStart(input: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      "Set-Cookie": seal({ k: "p", exp: now + PENDING_MS }, input.secret, PENDING_MS, input.secure),
+      "Set-Cookie": seal({ k: "p", b: input.adminPath, exp: now + PENDING_MS }, input.secret, PENDING_MS, input.secure),
     },
     body: renderSsoPreflightPage(
       ssoRedirectUrl(input.apiUrl),
@@ -116,7 +119,8 @@ export async function adminCallbackResult(input: {
   now?: number;
 }): Promise<OAuthHttpResult | undefined> {
   const now = input.now ?? Date.now();
-  if (open(input.cookieHeader, input.secret, now)?.k !== "p") return undefined;
+  const pending = open(input.cookieHeader, input.secret, now);
+  if (pending?.k !== "p" || pending.b !== input.adminPath) return undefined;
   const code = input.url.searchParams.get("code")?.trim() ?? "";
   const state = input.url.searchParams.get("state")?.trim() ?? "";
   if (input.url.searchParams.get("error") || !code || !state) return failure(401, input.secure);

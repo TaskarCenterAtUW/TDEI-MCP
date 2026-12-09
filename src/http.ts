@@ -5,7 +5,8 @@ import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@model
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
 import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
 import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
-import { adminCallbackResult } from "./analytics/admin-auth.js";
+import { adminCallbackResult, resolveAdminEmail } from "./analytics/admin-auth.js";
+import { handleAdminRequest } from "./analytics/admin-routes.js";
 import { analyticsConfig } from "./analytics/config.js";
 import { startCompaction } from "./analytics/compaction.js";
 import { getPool } from "./analytics/db.js";
@@ -635,6 +636,40 @@ export async function serveHttp(
             message: "Use https. Access tokens must not be sent over plain HTTP.",
           });
           return;
+        }
+
+        const adminBase = gatewaySlug ? `/${gatewaySlug}/admin` : "/admin";
+        if (url.pathname === adminBase || url.pathname.startsWith(`${adminBase}/`)) {
+          const analyticsUrl = analyticsConfig().databaseUrl;
+          const secret = oauthSigningSecret();
+          const handled = await handleAdminRequest(request, response, {
+            pool: analyticsUrl ? getPool(analyticsUrl) : undefined,
+            adminBase,
+            serverEnv: serverEnvironment,
+            secret,
+            apiUrl: httpConfig.authApiUrl,
+            secure: publicBaseUrl.startsWith("https://"),
+            resolveEmail: (req) =>
+              resolveAdminEmail(
+                { cookieHeader: req.headers.cookie, authorization: req.headers.authorization },
+                {
+                  secret,
+                  validateBearer: async (bearer) => {
+                    try {
+                      await injectAccessToken(bearer).validateToken({
+                        fetchImpl: options.fetchImpl,
+                        cache: resolved.tokenValidationCache,
+                      });
+                      return extractAuthIdentity(bearer)?.email;
+                    } catch {
+                      return undefined;
+                    }
+                  },
+                  sharedEmail: sharedSession ? () => sessionAuth.getIdentity()?.email : undefined,
+                },
+              ),
+          });
+          if (handled) return;
         }
 
         if (request.method === "GET" && url.pathname === "/") {
