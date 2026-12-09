@@ -7,6 +7,7 @@ import { skipWithoutDb, withTestSchema } from "./helpers/analytics-db.js";
 test("analyticsConfig defaults", () => {
   const cfg = analyticsConfig({});
   assert.equal(cfg.databaseUrl, undefined);
+  assert.equal(cfg.dbSsl, false);
   assert.equal(cfg.flushMs, 10000);
   assert.equal(cfg.hourlyDays, 90);
   assert.equal(cfg.retentionDays, 730);
@@ -57,6 +58,16 @@ test("analyticsConfig builds the url from DB_* settings and encodes the password
     DB_NAME: "tdei_mcp_db",
   });
   assert.equal(cfg.databaseUrl, "postgres://app%20user:p%40ss%3Aw%2Frd%231@db.example.com:5433/tdei_mcp_db");
+});
+
+test("analyticsConfig reads TDEI_ANALYTICS_DB_SSL", () => {
+  assert.equal(analyticsConfig({}).dbSsl, false);
+  for (const v of ["1", "true", "TRUE", "yes", "on", "require", " Require "]) {
+    assert.equal(analyticsConfig({ TDEI_ANALYTICS_DB_SSL: v }).dbSsl, true, v);
+  }
+  for (const v of ["0", "false", "no", "", "bogus"]) {
+    assert.equal(analyticsConfig({ TDEI_ANALYTICS_DB_SSL: v }).dbSsl, false, v);
+  }
 });
 
 test("analyticsConfig: port defaults to 5432 and a partial DB_* set is ignored", () => {

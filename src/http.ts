@@ -640,10 +640,10 @@ export async function serveHttp(
 
         const adminBase = gatewaySlug ? `/${gatewaySlug}/admin` : "/admin";
         if (url.pathname === adminBase || url.pathname.startsWith(`${adminBase}/`)) {
-          const analyticsUrl = analyticsConfig().databaseUrl;
+          const analytics = analyticsConfig();
           const secret = oauthSigningSecret();
           const handled = await handleAdminRequest(request, response, {
-            pool: analyticsUrl ? getPool(analyticsUrl) : undefined,
+            pool: analytics.databaseUrl ? getPool(analytics.databaseUrl, analytics.dbSsl) : undefined,
             adminBase,
             serverEnv: serverEnvironment,
             secret,
@@ -998,14 +998,17 @@ export async function serveHttp(
       : undefined;
   specRefreshTimer?.unref();
   initRecorder()?.start();
-  const analyticsUrl = analyticsConfig().databaseUrl;
+  const analyticsCfg = analyticsConfig();
+  const analyticsUrl = analyticsCfg.databaseUrl;
   // Create or update the tables now, so the admin page works before the first tool call.
   if (analyticsUrl) {
-    runMigrations(getPool(analyticsUrl)).catch((error: unknown) =>
+    runMigrations(getPool(analyticsUrl, analyticsCfg.dbSsl)).catch((error: unknown) =>
       console.error(`[analytics] migrations failed: ${error instanceof Error ? error.message : String(error)}`),
     );
   }
-  const stopCompaction = analyticsUrl ? startCompaction(getPool(analyticsUrl), (m) => console.error(m)) : undefined;
+  const stopCompaction = analyticsUrl
+    ? startCompaction(getPool(analyticsUrl, analyticsCfg.dbSsl), (m) => console.error(m))
+    : undefined;
   const close = async (): Promise<void> => {
     if (specRefreshTimer) clearInterval(specRefreshTimer);
     stopCompaction?.();

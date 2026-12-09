@@ -3,14 +3,18 @@ import { MIGRATIONS } from "./migrations.js";
 
 const pools = new Map<string, pg.Pool>();
 
-/** One lazily created pool per connection string. */
-export function getPool(url: string): pg.Pool {
-  let pool = pools.get(url);
+/** One lazily created pool per connection string and SSL mode. */
+export function getPool(url: string, ssl = false): pg.Pool {
+  const key = `${url}|ssl=${ssl}`;
+  let pool = pools.get(key);
   if (!pool) {
-    pool = new pg.Pool({ connectionString: url, max: 4 });
+    // Managed Postgres (for example Azure) rejects unencrypted connections;
+    // verification is off because the gateway ships no CA bundle for the
+    // server certificate. Traffic is still encrypted in transit.
+    pool = new pg.Pool({ connectionString: url, max: 4, ...(ssl ? { ssl: { rejectUnauthorized: false } } : {}) });
     // An idle-client error must never crash the gateway.
     pool.on("error", () => {});
-    pools.set(url, pool);
+    pools.set(key, pool);
   }
   return pool;
 }

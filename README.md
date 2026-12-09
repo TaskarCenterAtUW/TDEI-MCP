@@ -745,11 +745,12 @@ The `DB_*` settings can live in `.env`, which `node --env-file=.env dist/index.j
 
 **Admin page.** Open `/admin` on a standalone server, `/admin` on the gateway (proxied to the first connector's page — use `?env=all` as a `*` admin to see every environment), or `/<slug>/admin` on a gateway server (for example `/tdei-core-dev/admin`). It shows totals, calls per tool, the top 10 users for each tool and overall, calls per user per tool, clients, which client called which tool, and sign-ins. Pick the environment, profile and dates at the top; "all environments" combines them. Access comes from the `roles` table: the first admin is `pradeepcgudipati@gmail.com` for every environment (`*`). An admin for one environment (for example `dev`) sees only that environment; only an all-environments admin can read "all", and grant or revoke roles on the page. The last all-environments admin cannot be revoked. Sign-in uses the same TDEI browser sign-in as the MCP clients, and the page sets a signed cookie that lasts 8 hours. Use one database per environment when you deploy so prod data stays apart from dev; the schema is identical.
 
-| Variable                        | Default | Meaning                                                    |
-| ------------------------------- | ------- | ---------------------------------------------------------- |
-| `TDEI_ANALYTICS_FLUSH_MS`       | `10000` | How often counted calls are written.                       |
-| `TDEI_ANALYTICS_HOURLY_DAYS`    | `90`    | Hourly rows older than this are rolled up into daily rows. |
-| `TDEI_ANALYTICS_RETENTION_DAYS` | `730`   | Daily and sign-in rows older than this are deleted.        |
+| Variable                        | Default     | Meaning                                                                                                                                                                                                                                                      |
+| ------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TDEI_ANALYTICS_FLUSH_MS`       | `10000`     | How often counted calls are written.                                                                                                                                                                                                                         |
+| `TDEI_ANALYTICS_DB_SSL`         | unset (off) | Encrypt the Postgres connection (`true`). Required for managed servers that enforce encryption (for example Azure Database for PostgreSQL, which rejects unencrypted clients with `no pg_hba.conf entry ... no encryption`); leave unset for local Postgres. |
+| `TDEI_ANALYTICS_HOURLY_DAYS`    | `90`        | Hourly rows older than this are rolled up into daily rows.                                                                                                                                                                                                   |
+| `TDEI_ANALYTICS_RETENTION_DAYS` | `730`       | Daily and sign-in rows older than this are deleted.                                                                                                                                                                                                          |
 
 ## Tool field lists
 
