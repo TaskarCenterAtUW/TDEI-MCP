@@ -709,7 +709,7 @@ Dev, stage and prod parity is checked with `pnpm check:env-parity` (network requ
 
 ## Usage analytics and admin page
 
-The gateway can count how it is used and show the numbers on an admin page. It is **off** until `TDEI_ANALYTICS_DATABASE_URL` points at a Postgres database.
+The gateway can count how it is used and show the numbers on an admin page. It is **off** until the `DB_*` settings point at a Postgres database: `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD` and `DB_NAME`.
 
 **What is collected:** per hour, environment (`dev`, `stage`, `prod`), profile (`core`, `workspace`), user email, client application (Claude Desktop, Claude Code, Codex, OpenCode, Cursor, VS Code, or `other`) and tool: the number of calls, the number of errors and the request and response sizes in bytes. Sign-ins are counted per day, environment and user. **What is never collected:** tool arguments, tool results, tokens, bearer headers, download or upload commands.
 
@@ -732,7 +732,7 @@ createdb tdei_mcp_analytics
 ```
 
 ```bash
-export TDEI_ANALYTICS_DATABASE_URL="postgres://$(whoami)@localhost:5432/tdei_mcp_analytics"
+export DB_HOST=localhost DB_PORT=5432 DB_USER="$(whoami)" DB_PASSWORD=unused DB_NAME=tdei_mcp_analytics
 ```
 
 ```bash
@@ -741,16 +741,15 @@ pnpm analytics:migrate
 
 Migrations also run when the server starts. The database tests in `test/analytics-*.test.ts` run only when `TDEI_ANALYTICS_TEST_DATABASE_URL` is set (CI sets it to a Postgres service); each one works in its own throwaway schema.
 
-The database can instead be given as `DB_HOST`, `DB_PORT` (default `5432`), `DB_USER`, `DB_PASSWORD` and `DB_NAME` (for example in `.env`, which `node --env-file=.env dist/index.js` loads); the server builds the connection string itself and encodes the password. `TDEI_ANALYTICS_DATABASE_URL` wins when both are set, and analytics stays off unless all of `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` are present.
+The `DB_*` settings can live in `.env`, which `node --env-file=.env dist/index.js` loads. The server builds the connection string itself and encodes the user and password. Analytics stays off unless `DB_HOST`, `DB_USER`, `DB_PASSWORD` and `DB_NAME` are all set. With a local Postgres that trusts local connections, any `DB_PASSWORD` works.
 
 **Admin page.** Open `/admin` on a standalone server or `/<slug>/admin` on a gateway server (for example `/tdei-core-dev/admin`). It shows totals, calls per tool, the top 10 users for each tool and overall, calls per user per tool, clients, which client called which tool, and sign-ins. Pick the environment, profile and dates at the top; "all environments" combines them. Access comes from the `roles` table: the first admin is `pradeepcgudipati@gmail.com` for every environment (`*`). An admin for one environment (for example `dev`) sees only that environment; only an all-environments admin can read "all", and grant or revoke roles on the page. The last all-environments admin cannot be revoked. Sign-in uses the same TDEI browser sign-in as the MCP clients, and the page sets a signed cookie that lasts 8 hours. Use one database per environment when you deploy so prod data stays apart from dev; the schema is identical.
 
-| Variable                        | Default | Meaning                                                                                                |
-| ------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
-| `TDEI_ANALYTICS_DATABASE_URL`   | unset   | Postgres connection string (or use the `DB_*` settings above). Unset turns analytics and `/admin` off. |
-| `TDEI_ANALYTICS_FLUSH_MS`       | `10000` | How often counted calls are written.                                                                   |
-| `TDEI_ANALYTICS_HOURLY_DAYS`    | `90`    | Hourly rows older than this are rolled up into daily rows.                                             |
-| `TDEI_ANALYTICS_RETENTION_DAYS` | `730`   | Daily and sign-in rows older than this are deleted.                                                    |
+| Variable                        | Default | Meaning                                                    |
+| ------------------------------- | ------- | ---------------------------------------------------------- |
+| `TDEI_ANALYTICS_FLUSH_MS`       | `10000` | How often counted calls are written.                       |
+| `TDEI_ANALYTICS_HOURLY_DAYS`    | `90`    | Hourly rows older than this are rolled up into daily rows. |
+| `TDEI_ANALYTICS_RETENTION_DAYS` | `730`   | Daily and sign-in rows older than this are deleted.        |
 
 ## Tool field lists
 

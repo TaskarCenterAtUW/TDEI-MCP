@@ -60,7 +60,7 @@ Email is matched case-insensitively (stored lower-cased).
 
 - `src/analytics/recorder.ts` keeps an in-memory map keyed like `usage_hourly` and flushes with one batched `INSERT ... ON CONFLICT DO UPDATE SET calls = usage_hourly.calls + EXCLUDED.calls` every `TDEI_ANALYTICS_FLUSH_MS` (default 10000) and on shutdown.
 - If Postgres is unreachable the flush logs once per minute and drops the batch after a cap (default 10k keys) to bound memory. Tool calls are unaffected.
-- Disabled unless `TDEI_ANALYTICS_DATABASE_URL` is set. When unset, nothing is recorded and `/admin` reports "analytics not configured".
+- Disabled unless the `DB_*` database settings (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) is set. When unset, nothing is recorded and `/admin` reports "analytics not configured".
 - Hook points: a `withToolAnalytics()` wrapper at both registration sites records tool, outcome (`isError`) and byte sizes; the HTTP layer supplies validated email, normalised client, `env`, `profile`. Login is recorded where MCP OAuth completes sign-in in `src/oauth/`.
 - Client normalisation precedence: `initialize.clientInfo.name`, then `X-TDEI-MCP-Client` header, then `User-Agent`, else `other`. Installer support for `X-TDEI-MCP-Client` is optional and sequenced after the core work.
 
@@ -85,7 +85,7 @@ Email is matched case-insensitively (stored lower-cased).
 
 ### Config
 
-`TDEI_ANALYTICS_DATABASE_URL`, `TDEI_ANALYTICS_FLUSH_MS`, `TDEI_ANALYTICS_HOURLY_DAYS`, `TDEI_ANALYTICS_RETENTION_DAYS`. Add `pg` as a dependency. Migrations run via `pnpm analytics:migrate` and on gateway start when the URL is set. Deployment: one database per environment (the schema is identical; env columns still exist); local dev uses one database for all. The deploy workflow gets a `TDEI_ANALYTICS_DATABASE_URL` Container App secret (owner provisions Postgres).
+`TDEI_ANALYTICS_FLUSH_MS`, `TDEI_ANALYTICS_HOURLY_DAYS`, `TDEI_ANALYTICS_RETENTION_DAYS`. Add `pg` as a dependency. Migrations run via `pnpm analytics:migrate` and on gateway start when the URL is set. Deployment: one database per environment (the schema is identical; env columns still exist); local dev uses one database for all. The deploy workflow gets a the `DB_*` database settings (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) Container App secret (owner provisions Postgres).
 
 ### Tests
 

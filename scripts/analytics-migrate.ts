@@ -3,7 +3,7 @@ import { closeAnalyticsDb, getPool, runMigrations } from "../src/analytics/db.js
 
 const { databaseUrl } = analyticsConfig();
 if (!databaseUrl) {
-  console.error("Set TDEI_ANALYTICS_DATABASE_URL first.");
+  console.error("Set DB_HOST, DB_USER, DB_PASSWORD and DB_NAME first (DB_PORT is optional).");
   process.exit(1);
 }
 await runMigrations(getPool(databaseUrl));

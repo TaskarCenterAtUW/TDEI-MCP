@@ -22,11 +22,11 @@ function urlFromDbSettings(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /**
- * Reads the analytics settings. The database comes from TDEI_ANALYTICS_DATABASE_URL, or else from
- * DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and DB_NAME. Analytics stays off while neither is set.
+ * Reads the analytics settings. The database comes from DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and DB_NAME.
+ * Analytics stays off until host, user, password and name are all set.
  */
 export function analyticsConfig(env: NodeJS.ProcessEnv = process.env): AnalyticsConfig {
-  const databaseUrl = env.TDEI_ANALYTICS_DATABASE_URL?.trim() || urlFromDbSettings(env);
+  const databaseUrl = urlFromDbSettings(env);
   return {
     ...(databaseUrl ? { databaseUrl } : {}),
     flushMs: positiveInt(env.TDEI_ANALYTICS_FLUSH_MS, 10000),

@@ -344,7 +344,7 @@ export function setRecorder(next: UsageRecorder | undefined): void {
   recorder = next;
 }
 
-/** Creates the process-wide recorder when TDEI_ANALYTICS_DATABASE_URL is set; otherwise analytics stays off. */
+/** Creates the process-wide recorder when the DB_* database settings are set; otherwise analytics stays off. */
 export function initRecorder(env: NodeJS.ProcessEnv = process.env): UsageRecorder | undefined {
   if (recorder) return recorder;
   const cfg = analyticsConfig(env);

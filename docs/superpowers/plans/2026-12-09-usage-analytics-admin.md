@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Disabled unless `TDEI_ANALYTICS_DATABASE_URL` is set; with it unset nothing is recorded, nothing connects, and `/admin` answers "analytics not configured".
+- Disabled unless the `DB_*` database settings (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) is set; with it unset nothing is recorded, nothing connects, and `/admin` answers "analytics not configured".
 - Never store argument values, result values, tokens, bearer headers, curl commands.
 - Every row carries `env` (`dev|stage|prod`) and `profile` (`core|workspace`); the same tool name in two envs is never merged unless the admin picks "all environments".
 - Hourly rows are kept `TDEI_ANALYTICS_HOURLY_DAYS` (default 90), daily rows and logins `TDEI_ANALYTICS_RETENTION_DAYS` (default 730). Flush every `TDEI_ANALYTICS_FLUSH_MS` (default 10000). All times UTC.
@@ -219,7 +219,7 @@
 - Page: server-rendered HTML in the style of `src/http-status-page.ts` (same `escapeHtml`, security headers `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, a restrictive `Content-Security-Policy`), env/profile/date-range filter form, tables for totals, calls per tool, "Top 10 users per tool", "Top 10 users overall", calls per user per tool, clients, client × tool, logins, and a roles panel with grant and revoke forms.
 
 - [ ] **Step 1: Write failing tests** (test DB, request through a real `http` server with a stubbed `resolveAdminEmail`): no identity gives 302 to `/admin/login` for `/admin` and 401 for the API; non-admin gets 403; `dev`-scoped admin gets 200 for `env=dev` and 403 for `env=prod` and for `env=all`; `*` admin gets all; summary JSON for seeded data matches the query results including top-10 shape; grant then list shows the new role; revoking the last `*` admin returns 409 with `LAST_ADMIN`; a client named `<img src=x onerror=1>` and an email containing `"` render escaped in the page; with no pool configured `/admin` returns 503; a POST without a same-origin `Origin` header is rejected.
-- [ ] **Step 2: Run**, FAIL. **Step 3: Implement.** **Step 4:** PASS. Also load `/admin` against the local database by hand once (`pnpm dev:multi` or `pnpm dev` with `TDEI_ANALYTICS_DATABASE_URL` set) and read the page text with `curl`; no browser automation.
+- [ ] **Step 2: Run**, FAIL. **Step 3: Implement.** **Step 4:** PASS. Also load `/admin` against the local database by hand once (`pnpm dev:multi` or `pnpm dev` with the `DB_*` database settings (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) set) and read the page text with `curl`; no browser automation.
 - [ ] **Step 5: Commit** `feat(analytics): admin page and API`.
 
 ---
@@ -227,9 +227,9 @@
 ### Task 10: Docs, deploy secret and full gate
 
 **Files:**
-- Modify: `README.md` (env table near the `TDEI_OAUTH_SECRET` row, plus a new "Usage analytics and admin" section: what is collected and not collected, local Postgres setup, `pnpm analytics:migrate`, `/admin`), `AGENTS.md` (add `src/analytics/` to the architecture table and a rule that analytics never stores argument or result values), `.github/workflows/dev-deplyment.yml` (pass `TDEI_ANALYTICS_DATABASE_URL` from a GitHub secret into a Container App secret and env var, following the existing `TDEI_OAUTH_SECRET` step; if the secret is absent, skip with a notice and do not fail the deploy), `docs/superpowers/plans/2026-11-16-mcp-analytics.md` (status line: superseded for storage and viewing by this plan), `knip.json` only if knip reports the SQL or script entries.
+- Modify: `README.md` (env table near the `TDEI_OAUTH_SECRET` row, plus a new "Usage analytics and admin" section: what is collected and not collected, local Postgres setup, `pnpm analytics:migrate`, `/admin`), `AGENTS.md` (add `src/analytics/` to the architecture table and a rule that analytics never stores argument or result values), `.github/workflows/dev-deplyment.yml` (pass the `DB_*` database settings (`DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`) from a GitHub secret into a Container App secret and env var, following the existing `TDEI_OAUTH_SECRET` step; if the secret is absent, skip with a notice and do not fail the deploy), `docs/superpowers/plans/2026-11-16-mcp-analytics.md` (status line: superseded for storage and viewing by this plan), `knip.json` only if knip reports the SQL or script entries.
 
-- [ ] **Step 1:** Update the files above. The README local setup block must be exactly: `brew services start postgresql@17`, `createdb tdei_mcp_analytics`, `export TDEI_ANALYTICS_DATABASE_URL="postgres://$(whoami)@localhost:5432/tdei_mcp_analytics"`, `pnpm analytics:migrate`.
+- [ ] **Step 1:** Update the files above. The README local setup block must be exactly: `brew services start postgresql@17`, `createdb tdei_mcp_analytics`, `export the DB_* database settings="postgres://$(whoami)@localhost:5432/tdei_mcp_analytics"`, `pnpm analytics:migrate`.
 - [ ] **Step 2: Run** `TDEI_ANALYTICS_TEST_DATABASE_URL=postgres://$(whoami)@localhost:5432/tdei_mcp_analytics pnpm precommit`. Expected: exits 0 (build, lint, knip, tool-fields, tests with coverage, audit, secret scan). Fix any knip "unused export" by removing the export.
 - [ ] **Step 3: Run** `pnpm precommit` without the test URL. Expected: exits 0 (DB tests skipped).
 - [ ] **Step 4: Commit** `docs(analytics): README, AGENTS and deploy wiring`.

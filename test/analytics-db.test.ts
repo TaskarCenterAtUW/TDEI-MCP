@@ -12,14 +12,17 @@ test("analyticsConfig defaults", () => {
   assert.equal(cfg.retentionDays, 730);
 });
 
-test("analyticsConfig falls back on invalid numbers and reads the url", () => {
+test("analyticsConfig falls back on invalid numbers and reads the DB_* settings", () => {
   const cfg = analyticsConfig({
-    TDEI_ANALYTICS_DATABASE_URL: " postgres://x/y ",
+    DB_HOST: " h ",
+    DB_USER: "u",
+    DB_PASSWORD: "p",
+    DB_NAME: "d",
     TDEI_ANALYTICS_FLUSH_MS: "abc",
     TDEI_ANALYTICS_HOURLY_DAYS: "-5",
     TDEI_ANALYTICS_RETENTION_DAYS: "30",
   });
-  assert.equal(cfg.databaseUrl, "postgres://x/y");
+  assert.equal(cfg.databaseUrl, "postgres://u:p@h:5432/d");
   assert.equal(cfg.flushMs, 10000);
   assert.equal(cfg.hourlyDays, 90);
   assert.equal(cfg.retentionDays, 30);
@@ -56,12 +59,12 @@ test("analyticsConfig builds the url from DB_* settings and encodes the password
   assert.equal(cfg.databaseUrl, "postgres://app%20user:p%40ss%3Aw%2Frd%231@db.example.com:5433/tdei_mcp_db");
 });
 
-test("analyticsConfig: port defaults to 5432, the explicit url wins, and a partial DB_* set is ignored", () => {
+test("analyticsConfig: port defaults to 5432 and a partial DB_* set is ignored", () => {
   const base = { DB_HOST: "h", DB_USER: "u", DB_PASSWORD: "p", DB_NAME: "d" };
   assert.equal(analyticsConfig(base).databaseUrl, "postgres://u:p@h:5432/d");
-  assert.equal(
-    analyticsConfig({ ...base, TDEI_ANALYTICS_DATABASE_URL: "postgres://x@y/z" }).databaseUrl,
-    "postgres://x@y/z",
-  );
   assert.equal(analyticsConfig({ DB_HOST: "h", DB_USER: "u" }).databaseUrl, undefined);
+});
+
+test("analyticsConfig ignores connection-string variables; only DB_* turns analytics on", () => {
+  assert.equal(analyticsConfig({ DATABASE_URL: "postgres://x@y/z" }).databaseUrl, undefined);
 });

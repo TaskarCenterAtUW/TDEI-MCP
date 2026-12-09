@@ -13,8 +13,25 @@ import { setRecorder } from "../src/analytics/recorder.js";
 import { skipWithoutDb, TEST_DB_URL } from "./helpers/analytics-db.js";
 import { serveTestHttp } from "./helpers/test-http-server.js";
 
+const DB_KEYS = ["DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME", "PGOPTIONS"] as const;
+
+/** Points the DB_* settings at the test database, optionally inside one schema (via PGOPTIONS). */
+function useTestDb(schema?: string): void {
+  const url = new URL(TEST_DB_URL as string);
+  process.env.DB_HOST = url.hostname;
+  process.env.DB_PORT = url.port || "5432";
+  process.env.DB_USER = decodeURIComponent(url.username);
+  process.env.DB_PASSWORD = decodeURIComponent(url.password) || "unused";
+  process.env.DB_NAME = url.pathname.slice(1);
+  if (schema) process.env.PGOPTIONS = `-c search_path=${schema}`;
+}
+
+function clearDbEnv(): void {
+  for (const key of DB_KEYS) delete process.env[key];
+}
+
 test("the gateway serves /<slug>/admin and answers 503 while analytics is not configured", async () => {
-  delete process.env.TDEI_ANALYTICS_DATABASE_URL;
+  clearDbEnv();
   setRecorder(undefined);
   const handle = await serveTestHttp({ gatewaySlug: "tdei-core-dev" });
   try {
@@ -29,7 +46,7 @@ test("the gateway serves /<slug>/admin and answers 503 while analytics is not co
 });
 
 test("with a database, an anonymous browser is sent to the admin sign-in", skipWithoutDb, async () => {
-  process.env.TDEI_ANALYTICS_DATABASE_URL = TEST_DB_URL as string;
+  useTestDb();
   setRecorder(undefined);
   const handle = await serveTestHttp({ gatewaySlug: "tdei-core-dev" });
   try {
@@ -42,7 +59,7 @@ test("with a database, an anonymous browser is sent to the admin sign-in", skipW
   } finally {
     await handle.close();
     setRecorder(undefined);
-    delete process.env.TDEI_ANALYTICS_DATABASE_URL;
+    clearDbEnv();
     await closeAnalyticsDb();
   }
 });
@@ -51,7 +68,7 @@ test("the server applies the migrations at start, before any tool call", skipWit
   const admin = new pg.Pool({ connectionString: TEST_DB_URL as string, max: 1 });
   const schema = `t_boot_${randomBytes(4).toString("hex")}`;
   await admin.query(`create schema ${schema}`);
-  process.env.TDEI_ANALYTICS_DATABASE_URL = `${TEST_DB_URL}${(TEST_DB_URL as string).includes("?") ? "&" : "?"}options=${encodeURIComponent(`-c search_path=${schema}`)}`;
+  useTestDb(schema);
   setRecorder(undefined);
   const handle = await serveTestHttp({ gatewaySlug: "tdei-core-dev" });
   try {
@@ -70,7 +87,7 @@ test("the server applies the migrations at start, before any tool call", skipWit
   } finally {
     await handle.close();
     setRecorder(undefined);
-    delete process.env.TDEI_ANALYTICS_DATABASE_URL;
+    clearDbEnv();
     await closeAnalyticsDb();
     await admin.query(`drop schema ${schema} cascade`);
     await admin.end();

@@ -182,7 +182,7 @@ export async function handleAdminRequest(
       html(
         res,
         503,
-        "<!doctype html><title>TDEI MCP usage</title><p>Analytics is not configured: set TDEI_ANALYTICS_DATABASE_URL.</p>",
+        "<!doctype html><title>TDEI MCP usage</title><p>Analytics is not configured: set DB_HOST, DB_USER, DB_PASSWORD and DB_NAME.</p>",
       );
     return true;
   }
