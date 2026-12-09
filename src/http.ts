@@ -755,6 +755,7 @@ export async function serveHttp(
               return tokens;
             },
             refreshToken: (refreshToken) => sessionAuth.refreshExternalToken(refreshToken),
+            onLogin: (email) => getRecorder()?.recordLogin({ env: serverEnvironment, email }),
             // Validity-first: reuse this auth server's validated login
             // (own session or a sibling MCP's shared session) instead of
             // forcing another explicit browser SSO roundtrip per MCP.

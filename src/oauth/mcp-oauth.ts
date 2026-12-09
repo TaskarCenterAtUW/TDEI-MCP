@@ -4,6 +4,7 @@ import { TDEI_SSO_CLIENT_ID } from "../config.js";
 import { REGISTERED_SSO_REDIRECT_URI } from "../sso-public-callback.js";
 import { renderSsoFailurePage, renderSsoPreflightPage, type SsoFailureKind } from "../auth/sso-callback-page.js";
 import type { TokenResponse } from "../auth/types.js";
+import { extractAuthIdentity } from "../auth/auth-manager.js";
 
 const COOKIE_NAME = "tdei_oauth";
 const COOKIE_TTL_SECONDS = 10 * 60;
@@ -258,6 +259,8 @@ export interface OAuthDispatchInput {
   body?: string | undefined;
   exchangeCode: (code: string, state: string) => Promise<TokenResponse>;
   refreshToken: (refreshToken: string) => Promise<TokenResponse>;
+  /** Called once per redeemed authorization code with the signed-in user's lower-cased email (usage analytics). */
+  onLogin?: ((email: string) => void) | undefined;
   /**
    * Already-validated session tokens for this auth server, when a sibling
    * MCP login can be reused. authorize() seals a PKCE-bound code for them
@@ -421,6 +424,8 @@ async function token(input: OAuthDispatchInput): Promise<OAuthHttpResult> {
       const opened = openAuthorizationCode(code, verifier);
       if (opened.redirectUri !== redirectUri) throw new Error("invalid_grant");
       redeemOnce(code, opened.exp);
+      const email = extractAuthIdentity(opened.access_token)?.email?.trim().toLowerCase();
+      if (email) input.onLogin?.(email);
       return jsonResult(200, tokenResponseBody(opened), { "Cache-Control": "no-store", Pragma: "no-cache" });
     }
     if (grant === "refresh_token") {
