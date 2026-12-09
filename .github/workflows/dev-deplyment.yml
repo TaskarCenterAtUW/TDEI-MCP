@@ -97,33 +97,6 @@ jobs:
         with:
           creds: ${{ secrets.TDEI_CORE_AZURE_CREDS }}
 
-      - name: Store the sign-in secret on the Container App
-        # Experiment: Azure currently denies managedEnvironments/join on this call;
-        # the secret is already stored from earlier deploys, so do not block the deploy.
-        continue-on-error: true
-        env:
-          CONTAINER_APP_NAME: ${{ secrets.CONTAINER_APP_NAME }}
-          RESOURCE_GROUP: GaussianRG
-          TDEI_OAUTH_SECRET: ${{ secrets.TDEI_OAUTH_SECRET }}
-        run: |
-          : "${CONTAINER_APP_NAME:?CONTAINER_APP_NAME secret is not configured}"
-          if [[ "${#TDEI_OAUTH_SECRET}" -lt 32 ]]; then
-            {
-              echo "The TDEI_OAUTH_SECRET GitHub secret is missing or shorter than 32 characters."
-              echo "Create it in this environment without printing it:"
-              echo "  openssl rand -hex 32 | gh secret set TDEI_OAUTH_SECRET --env Development"
-            } >&2
-            exit 1
-          fi
-          # Stored as a Container App secret and referenced by the env var below,
-          # so it is never baked into the image or shown in the app's settings.
-          az containerapp secret set \
-            --name "$CONTAINER_APP_NAME" \
-            --resource-group "$RESOURCE_GROUP" \
-            --secrets "tdei-oauth-secret=${TDEI_OAUTH_SECRET}" \
-            --only-show-errors \
-            --output none
-
       - name: Deploy to Dev Container App
         env:
           # Usage analytics database. Plain env vars on the app (no Container App secret):
@@ -133,6 +106,9 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_NAME: ${{ secrets.DB_NAME }}
+          # Managed Postgres (Azure) enforces encrypted connections; the app only
+          # uses SSL when this is set. Local Postgres stays unencrypted by default.
+          TDEI_ANALYTICS_DB_SSL: ${{ vars.TDEI_ANALYTICS_DB_SSL || 'true' }}
           CONTAINER_APP_NAME: ${{ secrets.CONTAINER_APP_NAME }}
           RESOURCE_GROUP: GaussianRG
           REGISTRY_DOMAIN: ${{ secrets.REGISTRY_DOMAIN }}
@@ -153,19 +129,28 @@ jobs:
           # tag can silently run a different image than the one just verified.
           IMAGE="${REGISTRY_DOMAIN}/${REGISTRY_REPO}@${IMAGE_DIGEST}"
 
-          env_vars=("TDEI_OAUTH_SECRET=secretref:tdei-oauth-secret")
+          # No TDEI_OAUTH_SECRET is set: the server uses a random per-process
+          # secret for sign-in codes and cookies (single replica, so this is fine).
+          env_vars=()
           if [[ -n "$DB_HOST" && -n "$DB_USER" && -n "$DB_PASSWORD" && -n "$DB_NAME" ]]; then
             env_vars+=("DB_HOST=${DB_HOST}" "DB_USER=${DB_USER}" "DB_PASSWORD=${DB_PASSWORD}" "DB_NAME=${DB_NAME}")
             if [[ -n "$DB_PORT" ]]; then env_vars+=("DB_PORT=${DB_PORT}"); fi
           else
             echo "DB_* secrets are not all set: usage analytics stays off." >&2
           fi
+          if [[ -n "$TDEI_ANALYTICS_DB_SSL" ]]; then env_vars+=("TDEI_ANALYTICS_DB_SSL=${TDEI_ANALYTICS_DB_SSL}"); fi
+
+          if [[ ${#env_vars[@]} -gt 0 ]]; then
+            set_env_args=(--set-env-vars "${env_vars[@]}")
+          else
+            set_env_args=()
+          fi
 
           az containerapp update \
             --name "$CONTAINER_APP_NAME" \
             --resource-group "$RESOURCE_GROUP" \
             --image "$IMAGE" \
-            --set-env-vars "${env_vars[@]}" \
+            "${set_env_args[@]}" \
             --cpu "$APP_CPU" \
             --memory "$APP_MEMORY" \
             --only-show-errors \

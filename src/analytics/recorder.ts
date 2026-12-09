@@ -349,7 +349,7 @@ export function initRecorder(env: NodeJS.ProcessEnv = process.env): UsageRecorde
   if (recorder) return recorder;
   const cfg = analyticsConfig(env);
   if (!cfg.databaseUrl) return undefined;
-  const pool = getPool(cfg.databaseUrl);
+  const pool = getPool(cfg.databaseUrl, cfg.dbSsl);
   recorder = new UsageRecorder(pool, {
     flushMs: cfg.flushMs,
     maxKeys: 10_000,
