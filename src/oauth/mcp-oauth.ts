@@ -141,6 +141,11 @@ export function openAuthorizationCode(code: string, verifier: string): SealedAcc
   return payload;
 }
 
+/** The server-side secret shared with the admin session cookie (same value on every replica). */
+export function oauthSigningSecret(): string {
+  return oauthSecret();
+}
+
 let generatedSecret: string | undefined;
 
 /**
@@ -231,7 +236,7 @@ function readCookieValue(header: string | undefined, name: string): string | und
   return undefined;
 }
 
-function ssoRedirectUrl(apiUrl: string): string {
+export function ssoRedirectUrl(apiUrl: string): string {
   const loginUrl = new URL("/api/v1/sso-redirect", `${apiUrl}/`);
   loginUrl.searchParams.set("redirect_uri", REGISTERED_SSO_REDIRECT_URI);
   loginUrl.searchParams.set("client_id", TDEI_SSO_CLIENT_ID);

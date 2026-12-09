@@ -5,6 +5,7 @@ import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@model
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
 import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
 import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
+import { adminCallbackResult } from "./analytics/admin-auth.js";
 import { analyticsConfig } from "./analytics/config.js";
 import { startCompaction } from "./analytics/compaction.js";
 import { getPool } from "./analytics/db.js";
@@ -32,6 +33,7 @@ import {
   oauthCallbackResult,
   oauthChallengeHeader,
   oauthEndpoints,
+  oauthSigningSecret,
   type OAuthHttpResult,
 } from "./oauth/mcp-oauth.js";
 import { createConfiguredPlaceResolver } from "./adapters/configured-place-resolver.js";
@@ -790,20 +792,34 @@ export async function serveHttp(
 
         if (request.method === "GET" && isAuthCallbackPath(url.pathname, resolved.gatewaySlug)) {
           if (gatewaySlug) {
+            const exchangeCode = async (code: string, state: string) => {
+              const tokens = await sessionAuth.exchangeSsoCode(code, state);
+              if (sharedSession) saveSharedSession(httpConfig.authApiUrl, tokens, expiresAtForTokens(tokens));
+              return tokens;
+            };
             const oauthResult = await oauthCallbackResult({
               url,
               origin: publicBaseUrl,
               slug: gatewaySlug,
               apiUrl: httpConfig.authApiUrl,
               cookieHeader: request.headers.cookie,
-              exchangeCode: async (code, state) => {
-                const tokens = await sessionAuth.exchangeSsoCode(code, state);
-                if (sharedSession) saveSharedSession(httpConfig.authApiUrl, tokens, expiresAtForTokens(tokens));
-                return tokens;
-              },
+              exchangeCode,
             });
             if (oauthResult) {
               sendOAuth(response, oauthResult);
+              return;
+            }
+            // Only reached without an MCP client sign-in pending: finishes an admin page sign-in.
+            const adminResult = await adminCallbackResult({
+              url,
+              cookieHeader: request.headers.cookie,
+              secret: oauthSigningSecret(),
+              secure: publicBaseUrl.startsWith("https://"),
+              adminPath: `/${gatewaySlug}/admin`,
+              exchangeCode,
+            });
+            if (adminResult) {
+              sendOAuth(response, adminResult);
               return;
             }
           }
