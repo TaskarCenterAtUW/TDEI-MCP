@@ -707,6 +707,49 @@ The `workspace` profile also serves three hand-written tools next to the spec-de
 
 Dev, stage and prod parity is checked with `pnpm check:env-parity` (network required); known differences live in `docs/env-parity/allowed-differences.json`.
 
+## Usage analytics and admin page
+
+The gateway can count how it is used and show the numbers on an admin page. It is **off** until `TDEI_ANALYTICS_DATABASE_URL` points at a Postgres database.
+
+**What is collected:** per hour, environment (`dev`, `stage`, `prod`), profile (`core`, `workspace`), user email, client application (Claude Desktop, Claude Code, Codex, OpenCode, Cursor, VS Code, or `other`) and tool: the number of calls, the number of errors and the request and response sizes in bytes. Sign-ins are counted per day, environment and user. **What is never collected:** tool arguments, tool results, tokens, bearer headers, download or upload commands.
+
+Client detection reads the MCP `clientInfo` name, then the optional `X-TDEI-MCP-Client` request header, then `User-Agent`. Calls from a client that is not recognised are counted as `other`.
+
+Storage stays small because the gateway adds counts in memory and writes them every 10 seconds as hourly counters. Rows older than 90 days are rolled up into daily rows, and daily rows and sign-in counts are deleted after 730 days.
+
+Local database (macOS with Homebrew; the first command is needed only once, it creates the data directory):
+
+```bash
+initdb -E UTF-8 --locale=en_US.UTF-8 /opt/homebrew/var/postgresql@17
+```
+
+```bash
+brew services start postgresql@17
+```
+
+```bash
+createdb tdei_mcp_analytics
+```
+
+```bash
+export TDEI_ANALYTICS_DATABASE_URL="postgres://$(whoami)@localhost:5432/tdei_mcp_analytics"
+```
+
+```bash
+pnpm analytics:migrate
+```
+
+Migrations also run when the server starts. The database tests in `test/analytics-*.test.ts` run only when `TDEI_ANALYTICS_TEST_DATABASE_URL` is set (CI sets it to a Postgres service); each one works in its own throwaway schema.
+
+**Admin page.** Open `/admin` on a standalone server or `/<slug>/admin` on a gateway server (for example `/tdei-core-dev/admin`). It shows totals, calls per tool, the top 10 users for each tool and overall, calls per user per tool, clients, which client called which tool, and sign-ins. Pick the environment, profile and dates at the top; "all environments" combines them. Access comes from the `roles` table: the first admin is `pradeepcgudipati@gmail.com` for every environment (`*`). An admin for one environment (for example `dev`) sees only that environment; only an all-environments admin can read "all", and grant or revoke roles on the page. The last all-environments admin cannot be revoked. Sign-in uses the same TDEI browser sign-in as the MCP clients, and the page sets a signed cookie that lasts 8 hours. Use one database per environment when you deploy so prod data stays apart from dev; the schema is identical.
+
+| Variable                         | Default | Meaning                                                                     |
+| -------------------------------- | ------- | --------------------------------------------------------------------------- |
+| `TDEI_ANALYTICS_DATABASE_URL`    | unset   | Postgres connection string. Unset turns analytics and `/admin` off.          |
+| `TDEI_ANALYTICS_FLUSH_MS`        | `10000` | How often counted calls are written.                                        |
+| `TDEI_ANALYTICS_HOURLY_DAYS`     | `90`    | Hourly rows older than this are rolled up into daily rows.                   |
+| `TDEI_ANALYTICS_RETENTION_DAYS`  | `730`   | Daily and sign-in rows older than this are deleted.                          |
+
 ## Tool field lists
 
 Each tool description ends with a `Fields - required: ... optional: ...` line. Raw OpenAPI tools get it from the spec at load time. For `tdei_*` tools, mandatory fields are generated from the spec by `scripts/generate-tool-fields.ts` using the bindings in `src/intents/tool-spec-map.ts`:

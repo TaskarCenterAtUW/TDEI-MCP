@@ -1,7 +1,7 @@
 # TDEI-MCP Analytics Plan (OTEL)
 
 Date: 2026-11-13 (revised after codebase review)
-Status: Plan (not implemented)
+Status: Superseded for storage and viewing by docs/superpowers/plans/2026-12-09-usage-analytics-admin.md (own Postgres store plus admin page). The OTEL findings below still apply.
 Scope: `core` + `workspace` profiles × `dev/stage/prod` × HTTP (gateway + loopback); stdio out of scope
 
 ## 0. Review summary: what changed and why
