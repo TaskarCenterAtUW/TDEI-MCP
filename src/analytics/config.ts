@@ -10,9 +10,23 @@ function positiveInt(value: string | undefined, fallback: number): number {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-/** Reads the TDEI_ANALYTICS_* settings. Analytics stays off while no database URL is set. */
+/** postgres:// URL from DB_HOST, DB_USER, DB_PASSWORD, DB_NAME and optional DB_PORT; undefined unless all four are set. */
+function urlFromDbSettings(env: NodeJS.ProcessEnv): string | undefined {
+  const host = env.DB_HOST?.trim();
+  const user = env.DB_USER?.trim();
+  const password = env.DB_PASSWORD;
+  const name = env.DB_NAME?.trim();
+  if (!host || !user || !password || !name) return undefined;
+  const port = env.DB_PORT?.trim() || "5432";
+  return `postgres://${encodeURIComponent(user)}:${encodeURIComponent(password)}@${host}:${port}/${encodeURIComponent(name)}`;
+}
+
+/**
+ * Reads the analytics settings. The database comes from TDEI_ANALYTICS_DATABASE_URL, or else from
+ * DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and DB_NAME. Analytics stays off while neither is set.
+ */
 export function analyticsConfig(env: NodeJS.ProcessEnv = process.env): AnalyticsConfig {
-  const databaseUrl = env.TDEI_ANALYTICS_DATABASE_URL?.trim();
+  const databaseUrl = env.TDEI_ANALYTICS_DATABASE_URL?.trim() || urlFromDbSettings(env);
   return {
     ...(databaseUrl ? { databaseUrl } : {}),
     flushMs: positiveInt(env.TDEI_ANALYTICS_FLUSH_MS, 10000),

@@ -44,3 +44,24 @@ test("usage_hourly primary key rejects a duplicate key", skipWithoutDb, async ()
     await assert.rejects(pool.query(insert), /duplicate key/);
   });
 });
+
+test("analyticsConfig builds the url from DB_* settings and encodes the password", () => {
+  const cfg = analyticsConfig({
+    DB_HOST: "db.example.com",
+    DB_PORT: "5433",
+    DB_USER: "app user",
+    DB_PASSWORD: "p@ss:w/rd#1",
+    DB_NAME: "tdei_mcp_db",
+  });
+  assert.equal(cfg.databaseUrl, "postgres://app%20user:p%40ss%3Aw%2Frd%231@db.example.com:5433/tdei_mcp_db");
+});
+
+test("analyticsConfig: port defaults to 5432, the explicit url wins, and a partial DB_* set is ignored", () => {
+  const base = { DB_HOST: "h", DB_USER: "u", DB_PASSWORD: "p", DB_NAME: "d" };
+  assert.equal(analyticsConfig(base).databaseUrl, "postgres://u:p@h:5432/d");
+  assert.equal(
+    analyticsConfig({ ...base, TDEI_ANALYTICS_DATABASE_URL: "postgres://x@y/z" }).databaseUrl,
+    "postgres://x@y/z",
+  );
+  assert.equal(analyticsConfig({ DB_HOST: "h", DB_USER: "u" }).databaseUrl, undefined);
+});
