@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 
+import { instrumentToolHandler } from "../analytics/instrument.js";
 import { formatError, truncateText } from "../mcp/errors.js";
 import { SEMANTIC_TOOL_DESCRIPTIONS } from "./descriptions.js";
 import { TOOL_SPEC_FIELDS } from "./generated/tool-fields.generated.js";
@@ -413,7 +414,7 @@ export function registerSemanticTools(
         inputSchema: schema.shape,
         ...(SEMANTIC_READ_ONLY_TOOLS.has(name) ? { annotations: { readOnlyHint: true } } : {}),
       },
-      (async (args: unknown) => {
+      instrumentToolHandler(name, async (args: unknown) => {
         try {
           await authGate();
           return jsonIntentResult(await invoke(args, contextProvider()));

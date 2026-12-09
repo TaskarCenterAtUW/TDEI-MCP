@@ -3,7 +3,9 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@modelcontextprotocol/server";
 
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
-import { AuthManager, injectAccessToken } from "./auth/auth-manager.js";
+import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
+import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
+import { getRecorder, initRecorder } from "./analytics/recorder.js";
 import { createHttpSemanticServer, createReadyHttpSemanticServer } from "./http-semantic-server.js";
 import { renderStatusPage } from "./http-status-page.js";
 import { checkHealth } from "./server.js";
@@ -87,6 +89,7 @@ interface ResolvedHttpOptions {
   sessionOpenApiClient: OpenApiClientLike;
   serverInstructions: string;
   serverProfile: TdeiServerProfile;
+  serverEnvironment: string;
 }
 
 function buildLoginUrl(): string {
@@ -317,7 +320,7 @@ async function attachOpenApiTools(server: McpServer, options: ResolvedHttpOption
   }
 }
 
-async function handleMcpRequest(
+async function handleMcpRequestInner(
   request: IncomingMessage,
   response: ServerResponse,
   options: ResolvedHttpOptions,
@@ -440,6 +443,8 @@ async function handleMcpRequest(
       return;
     }
 
+    const callerEmail = extractAuthIdentity(bearer)?.email;
+    if (callerEmail) setAnalyticsEmail(callerEmail);
     server = createHttpSemanticServer({
       accessToken: bearer,
       apiUrl: getConfig().apiUrl,
@@ -462,6 +467,8 @@ async function handleMcpRequest(
     unauthorized(response, "TDEI_SSO_REQUIRED", `TDEI SSO login is required. ${signInText()}`, { retryable: false });
     return;
   } else {
+    const sessionEmail = options.sessionAuth.getIdentity()?.email;
+    if (sessionEmail) setAnalyticsEmail(sessionEmail);
     server = await createReadyHttpSemanticServer({
       authManager: options.sessionAuth,
       openApiMcpClient: options.sessionOpenApiClient,
@@ -495,6 +502,29 @@ async function handleMcpRequest(
     await transport.close().catch(() => undefined);
     await server.close().catch(() => undefined);
   }
+}
+
+/** Runs one MCP request inside an analytics context (env, profile, client); the caller's email is added once the token is validated. */
+function handleMcpRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ResolvedHttpOptions,
+  host: string,
+  publicBaseUrl: string,
+  mcpPath: string,
+  sharedSession: boolean,
+): Promise<void> {
+  const header = (name: string): string | undefined => {
+    const value = request.headers[name];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  const client = normalizeClient({
+    ...(header("x-tdei-mcp-client") ? { headerClient: header("x-tdei-mcp-client") as string } : {}),
+    ...(header("user-agent") ? { userAgent: header("user-agent") as string } : {}),
+  });
+  return runWithAnalyticsContext({ env: options.serverEnvironment, profile: options.serverProfile, client }, () =>
+    handleMcpRequestInner(request, response, options, host, publicBaseUrl, mcpPath, sharedSession),
+  );
 }
 
 export async function serveHttp(
@@ -552,6 +582,7 @@ export async function serveHttp(
       ? withGatewaySignIn(tdeiServerInstructions(serverProfile, serverEnvironment))
       : tdeiServerInstructions(serverProfile, serverEnvironment),
     serverProfile,
+    serverEnvironment,
   };
   const host = overrides.host ?? httpConfig.httpHost;
   const port = overrides.port ?? httpConfig.httpPort;
@@ -907,8 +938,10 @@ export async function serveHttp(
         }, refreshMinutes * 60_000)
       : undefined;
   specRefreshTimer?.unref();
+  initRecorder()?.start();
   const close = async (): Promise<void> => {
     if (specRefreshTimer) clearInterval(specRefreshTimer);
+    await getRecorder()?.stop();
     await sessionOpenApiClient.close().catch(() => undefined);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };

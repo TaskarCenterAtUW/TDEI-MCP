@@ -327,6 +327,11 @@ export function getRecorder(): UsageRecorder | undefined {
   return recorder;
 }
 
+/** Replaces the process-wide recorder. Used by tests. */
+export function setRecorder(next: UsageRecorder | undefined): void {
+  recorder = next;
+}
+
 /** Creates the process-wide recorder when TDEI_ANALYTICS_DATABASE_URL is set; otherwise analytics stays off. */
 export function initRecorder(env: NodeJS.ProcessEnv = process.env): UsageRecorder | undefined {
   if (recorder) return recorder;

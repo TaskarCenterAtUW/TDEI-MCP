@@ -62,7 +62,7 @@ Email is matched case-insensitively (stored lower-cased).
 - If Postgres is unreachable the flush logs once per minute and drops the batch after a cap (default 10k keys) to bound memory. Tool calls are unaffected.
 - Disabled unless `TDEI_ANALYTICS_DATABASE_URL` is set. When unset, nothing is recorded and `/admin` reports "analytics not configured".
 - Hook points: a `withToolAnalytics()` wrapper at both registration sites records tool, outcome (`isError`) and byte sizes; the HTTP layer supplies validated email, normalised client, `env`, `profile`. Login is recorded where MCP OAuth completes sign-in in `src/oauth/`.
-- Client normalisation precedence: `initialize.clientInfo.name`, then `X-TDEI-Client` header, then `User-Agent`, else `other`. Installer support for `X-TDEI-Client` is optional and sequenced after the core work.
+- Client normalisation precedence: `initialize.clientInfo.name`, then `X-TDEI-MCP-Client` header, then `User-Agent`, else `other`. Installer support for `X-TDEI-MCP-Client` is optional and sequenced after the core work.
 
 ### Size control
 
@@ -105,7 +105,7 @@ Recorder aggregation and flush failure handling; client normalisation; env and p
 - Retention defaults: 90 days hourly, 730 days daily.
 - Roles carry an `env` column, with `*` for all environments.
 - Admin page is server-rendered HTML; role grants editable on the page.
-- `X-TDEI-Client` installer header is optional follow-up work.
+- `X-TDEI-MCP-Client` installer header is optional follow-up work.
 
 ## Left to the builder
 
