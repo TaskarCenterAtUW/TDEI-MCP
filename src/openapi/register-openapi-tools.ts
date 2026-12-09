@@ -1,3 +1,4 @@
+import { instrumentToolHandler } from "../analytics/instrument.js";
 import { fromJsonSchema, type McpServer } from "@modelcontextprotocol/server";
 
 import type { OpenApiToolDefinition } from "./openapi-mcp-client.js";
@@ -156,14 +157,14 @@ export async function registerOpenApiTools(
         inputSchema,
         ...(tool.readOnly || options.readOnlyOperations?.has(tool.name) ? { annotations: { readOnlyHint: true } } : {}),
       },
-      async (args) => {
+      instrumentToolHandler(tool.name, async (args: Record<string, unknown>) => {
         try {
           const result = await (options.onCall ? options.onCall(tool.name, args) : client.callTool(tool.name, args));
           return (options.mapResult ? options.mapResult(result) : result) as never;
         } catch (error) {
           return (options.mapError ? options.mapError(error) : defaultError(error)) as never;
         }
-      },
+      }),
     );
     registered.add(tool.name);
     toolSchemas.set(tool.name, {

@@ -124,8 +124,40 @@ jobs:
             --only-show-errors \
             --output none
 
+      - name: Store the analytics database settings on the Container App
+        id: analytics_secret
+        # Optional: without the DB_* GitHub secrets, usage analytics stays off and the deploy is unaffected.
+        continue-on-error: true
+        env:
+          CONTAINER_APP_NAME: ${{ secrets.CONTAINER_APP_NAME }}
+          RESOURCE_GROUP: GaussianRG
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+        run: |
+          for v in DB_HOST DB_USER DB_PASSWORD DB_NAME; do
+            if [[ -z "${!v}" ]]; then
+              echo "The $v GitHub secret is not set: usage analytics stays off." >&2
+              exit 1
+            fi
+          done
+          : "${CONTAINER_APP_NAME:?CONTAINER_APP_NAME secret is not configured}"
+          secrets=("db-host=${DB_HOST}" "db-user=${DB_USER}" "db-password=${DB_PASSWORD}" "db-name=${DB_NAME}")
+          if [[ -n "$DB_PORT" ]]; then secrets+=("db-port=${DB_PORT}"); fi
+          az containerapp secret set \
+            --name "$CONTAINER_APP_NAME" \
+            --resource-group "$RESOURCE_GROUP" \
+            --secrets "${secrets[@]}" \
+            --only-show-errors \
+            --output none
+          echo "has_port=$([[ -n "$DB_PORT" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
       - name: Deploy to Dev Container App
         env:
+          ANALYTICS_SECRET_STORED: ${{ steps.analytics_secret.outcome }}
+          ANALYTICS_HAS_PORT: ${{ steps.analytics_secret.outputs.has_port }}
           CONTAINER_APP_NAME: ${{ secrets.CONTAINER_APP_NAME }}
           RESOURCE_GROUP: GaussianRG
           REGISTRY_DOMAIN: ${{ secrets.REGISTRY_DOMAIN }}
@@ -146,11 +178,17 @@ jobs:
           # tag can silently run a different image than the one just verified.
           IMAGE="${REGISTRY_DOMAIN}/${REGISTRY_REPO}@${IMAGE_DIGEST}"
 
+          env_vars=("TDEI_OAUTH_SECRET=secretref:tdei-oauth-secret")
+          if [[ "$ANALYTICS_SECRET_STORED" == "success" ]]; then
+            env_vars+=("DB_HOST=secretref:db-host" "DB_USER=secretref:db-user" "DB_PASSWORD=secretref:db-password" "DB_NAME=secretref:db-name")
+            if [[ "$ANALYTICS_HAS_PORT" == "true" ]]; then env_vars+=("DB_PORT=secretref:db-port"); fi
+          fi
+
           az containerapp update \
             --name "$CONTAINER_APP_NAME" \
             --resource-group "$RESOURCE_GROUP" \
             --image "$IMAGE" \
-            --set-env-vars "TDEI_OAUTH_SECRET=secretref:tdei-oauth-secret" \
+            --set-env-vars "${env_vars[@]}" \
             --cpu "$APP_CPU" \
             --memory "$APP_MEMORY" \
             --only-show-errors \

@@ -3,7 +3,14 @@ import { createServer as createHttpServer, type IncomingMessage, type Server, ty
 import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@modelcontextprotocol/server";
 
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
-import { AuthManager, injectAccessToken } from "./auth/auth-manager.js";
+import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
+import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
+import { adminCallbackResult, isLoopbackHost, resolveAdminEmail } from "./analytics/admin-auth.js";
+import { handleAdminRequest } from "./analytics/admin-routes.js";
+import { analyticsConfig } from "./analytics/config.js";
+import { startCompaction } from "./analytics/compaction.js";
+import { getPool, runMigrations } from "./analytics/db.js";
+import { getRecorder, initRecorder } from "./analytics/recorder.js";
 import { createHttpSemanticServer, createReadyHttpSemanticServer } from "./http-semantic-server.js";
 import { renderStatusPage } from "./http-status-page.js";
 import { checkHealth } from "./server.js";
@@ -27,6 +34,7 @@ import {
   oauthCallbackResult,
   oauthChallengeHeader,
   oauthEndpoints,
+  oauthSigningSecret,
   type OAuthHttpResult,
 } from "./oauth/mcp-oauth.js";
 import { createConfiguredPlaceResolver } from "./adapters/configured-place-resolver.js";
@@ -87,6 +95,7 @@ interface ResolvedHttpOptions {
   sessionOpenApiClient: OpenApiClientLike;
   serverInstructions: string;
   serverProfile: TdeiServerProfile;
+  serverEnvironment: string;
 }
 
 function buildLoginUrl(): string {
@@ -317,7 +326,7 @@ async function attachOpenApiTools(server: McpServer, options: ResolvedHttpOption
   }
 }
 
-async function handleMcpRequest(
+async function handleMcpRequestInner(
   request: IncomingMessage,
   response: ServerResponse,
   options: ResolvedHttpOptions,
@@ -440,6 +449,8 @@ async function handleMcpRequest(
       return;
     }
 
+    const callerEmail = extractAuthIdentity(bearer)?.email;
+    if (callerEmail) setAnalyticsEmail(callerEmail);
     server = createHttpSemanticServer({
       accessToken: bearer,
       apiUrl: getConfig().apiUrl,
@@ -462,6 +473,8 @@ async function handleMcpRequest(
     unauthorized(response, "TDEI_SSO_REQUIRED", `TDEI SSO login is required. ${signInText()}`, { retryable: false });
     return;
   } else {
+    const sessionEmail = options.sessionAuth.getIdentity()?.email;
+    if (sessionEmail) setAnalyticsEmail(sessionEmail);
     server = await createReadyHttpSemanticServer({
       authManager: options.sessionAuth,
       openApiMcpClient: options.sessionOpenApiClient,
@@ -495,6 +508,29 @@ async function handleMcpRequest(
     await transport.close().catch(() => undefined);
     await server.close().catch(() => undefined);
   }
+}
+
+/** Runs one MCP request inside an analytics context (env, profile, client); the caller's email is added once the token is validated. */
+function handleMcpRequest(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ResolvedHttpOptions,
+  host: string,
+  publicBaseUrl: string,
+  mcpPath: string,
+  sharedSession: boolean,
+): Promise<void> {
+  const header = (name: string): string | undefined => {
+    const value = request.headers[name];
+    return Array.isArray(value) ? value[0] : value;
+  };
+  const client = normalizeClient({
+    ...(header("x-tdei-mcp-client") ? { headerClient: header("x-tdei-mcp-client") as string } : {}),
+    ...(header("user-agent") ? { userAgent: header("user-agent") as string } : {}),
+  });
+  return runWithAnalyticsContext({ env: options.serverEnvironment, profile: options.serverProfile, client }, () =>
+    handleMcpRequestInner(request, response, options, host, publicBaseUrl, mcpPath, sharedSession),
+  );
 }
 
 export async function serveHttp(
@@ -552,6 +588,7 @@ export async function serveHttp(
       ? withGatewaySignIn(tdeiServerInstructions(serverProfile, serverEnvironment))
       : tdeiServerInstructions(serverProfile, serverEnvironment),
     serverProfile,
+    serverEnvironment,
   };
   const host = overrides.host ?? httpConfig.httpHost;
   const port = overrides.port ?? httpConfig.httpPort;
@@ -599,6 +636,44 @@ export async function serveHttp(
             message: "Use https. Access tokens must not be sent over plain HTTP.",
           });
           return;
+        }
+
+        const adminBase = gatewaySlug ? `/${gatewaySlug}/admin` : "/admin";
+        if (url.pathname === adminBase || url.pathname.startsWith(`${adminBase}/`)) {
+          const analyticsUrl = analyticsConfig().databaseUrl;
+          const secret = oauthSigningSecret();
+          const handled = await handleAdminRequest(request, response, {
+            pool: analyticsUrl ? getPool(analyticsUrl) : undefined,
+            adminBase,
+            serverEnv: serverEnvironment,
+            secret,
+            apiUrl: httpConfig.authApiUrl,
+            secure: publicBaseUrl.startsWith("https://"),
+            resolveEmail: (req) =>
+              resolveAdminEmail(
+                { cookieHeader: req.headers.cookie, authorization: req.headers.authorization },
+                {
+                  secret,
+                  scope: adminBase,
+                  validateBearer: async (bearer) => {
+                    try {
+                      await injectAccessToken(bearer).validateToken({
+                        fetchImpl: options.fetchImpl,
+                        cache: resolved.tokenValidationCache,
+                      });
+                      return extractAuthIdentity(bearer)?.email;
+                    } catch {
+                      return undefined;
+                    }
+                  },
+                  sharedEmail:
+                    sharedSession && isLoopbackHost(request.headers.host)
+                      ? () => sessionAuth.getIdentity()?.email
+                      : undefined,
+                },
+              ),
+          });
+          if (handled) return;
         }
 
         if (request.method === "GET" && url.pathname === "/") {
@@ -724,6 +799,7 @@ export async function serveHttp(
               return tokens;
             },
             refreshToken: (refreshToken) => sessionAuth.refreshExternalToken(refreshToken),
+            onLogin: (email) => getRecorder()?.recordLogin({ env: serverEnvironment, email }),
             // Validity-first: reuse this auth server's validated login
             // (own session or a sibling MCP's shared session) instead of
             // forcing another explicit browser SSO roundtrip per MCP.
@@ -755,20 +831,34 @@ export async function serveHttp(
 
         if (request.method === "GET" && isAuthCallbackPath(url.pathname, resolved.gatewaySlug)) {
           if (gatewaySlug) {
+            const exchangeCode = async (code: string, state: string) => {
+              const tokens = await sessionAuth.exchangeSsoCode(code, state);
+              if (sharedSession) saveSharedSession(httpConfig.authApiUrl, tokens, expiresAtForTokens(tokens));
+              return tokens;
+            };
             const oauthResult = await oauthCallbackResult({
               url,
               origin: publicBaseUrl,
               slug: gatewaySlug,
               apiUrl: httpConfig.authApiUrl,
               cookieHeader: request.headers.cookie,
-              exchangeCode: async (code, state) => {
-                const tokens = await sessionAuth.exchangeSsoCode(code, state);
-                if (sharedSession) saveSharedSession(httpConfig.authApiUrl, tokens, expiresAtForTokens(tokens));
-                return tokens;
-              },
+              exchangeCode,
             });
             if (oauthResult) {
               sendOAuth(response, oauthResult);
+              return;
+            }
+            // Only reached without an MCP client sign-in pending: finishes an admin page sign-in.
+            const adminResult = await adminCallbackResult({
+              url,
+              cookieHeader: request.headers.cookie,
+              secret: oauthSigningSecret(),
+              secure: publicBaseUrl.startsWith("https://"),
+              adminPath: `/${gatewaySlug}/admin`,
+              exchangeCode,
+            });
+            if (adminResult) {
+              sendOAuth(response, adminResult);
               return;
             }
           }
@@ -907,8 +997,19 @@ export async function serveHttp(
         }, refreshMinutes * 60_000)
       : undefined;
   specRefreshTimer?.unref();
+  initRecorder()?.start();
+  const analyticsUrl = analyticsConfig().databaseUrl;
+  // Create or update the tables now, so the admin page works before the first tool call.
+  if (analyticsUrl) {
+    runMigrations(getPool(analyticsUrl)).catch((error: unknown) =>
+      console.error(`[analytics] migrations failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
+  }
+  const stopCompaction = analyticsUrl ? startCompaction(getPool(analyticsUrl), (m) => console.error(m)) : undefined;
   const close = async (): Promise<void> => {
     if (specRefreshTimer) clearInterval(specRefreshTimer);
+    stopCompaction?.();
+    await getRecorder()?.stop();
     await sessionOpenApiClient.close().catch(() => undefined);
     await new Promise<void>((resolve) => server.close(() => resolve()));
   };

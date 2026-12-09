@@ -51,6 +51,7 @@
     "gen:tool-fields": "tsx scripts/generate-tool-fields.ts",
     "check:tool-fields": "tsx scripts/generate-tool-fields.ts --check",
     "check:env-parity": "tsx scripts/check-env-parity.ts",
+    "analytics:migrate": "tsx scripts/analytics-migrate.ts",
     "test": "node --import tsx --test test/**/*.test.ts",
     "test:installers": "node --import tsx --test test/installers.test.ts",
     "test:live": "node --env-file=.env --import tsx scripts/live-session-smoke.ts",
@@ -72,11 +73,13 @@
     "@apidevtools/swagger-parser": "^13.1.0",
     "@modelcontextprotocol/client": "^2.4.0",
     "@modelcontextprotocol/server": "^2.4.0",
+    "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@stryker-mutator/core": "^10.1.1",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "husky": "^9.1.7",
     "knip": "^6.45.1",
     "oxlint": "1.93.0",
