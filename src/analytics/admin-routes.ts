@@ -148,6 +148,25 @@ function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
+/** The pool is configured but a query failed (unreachable DB, missing tables, ...).
+ * Answer 503 carrying the database's own message instead of letting http.ts turn
+ * it into an opaque 500, and log it so the container logs show what happened. */
+function storeUnavailable(res: ServerResponse, isApi: boolean, error: unknown): true {
+  const detail = error instanceof Error ? error.message : String(error);
+  console.error(`[analytics] admin store unavailable: ${detail}`);
+  if (isApi) {
+    json(res, 503, { code: "ANALYTICS_STORE_UNAVAILABLE", message: `Analytics store is unavailable: ${detail}` });
+  } else {
+    const safe = detail.replace(/[<>&"]/g, "");
+    html(
+      res,
+      503,
+      `<!doctype html><title>Analytics unavailable</title><p>Analytics store is unavailable: ${safe}</p><p>Check the DB_HOST, DB_USER, DB_PASSWORD and DB_NAME settings and the gateway logs, then reload.</p>`,
+    );
+  }
+  return true;
+}
+
 /** Serves everything under `ctx.adminBase`. Returns false for any other path. */
 export async function handleAdminRequest(
   req: IncomingMessage,
@@ -186,115 +205,123 @@ export async function handleAdminRequest(
       );
     return true;
   }
-  const email = await ctx.resolveEmail(req);
-  if (!email) {
-    if (isApi) json(res, 401, { code: "TDEI_SSO_REQUIRED", message: "Sign in to continue." });
-    else redirect(res, `${ctx.adminBase}/login`);
-    return true;
-  }
-
-  const forbidden = (): true => {
-    if (isApi) json(res, 403, { code: "FORBIDDEN", message: "You are not an admin for this scope." });
-    else html(res, 403, "<!doctype html><title>Forbidden</title><p>You are not an admin for this environment.</p>");
-    return true;
-  };
-
-  if (sub.startsWith("/api/roles") || (method === "POST" && sub.startsWith("/api/roles"))) {
-    if (!(await hasRole(pool, email, "admin", "*"))) return forbidden();
-    if (method === "GET" && sub === "/api/roles") {
-      json(res, 200, await listRoles(pool));
+  try {
+    const email = await ctx.resolveEmail(req);
+    if (!email) {
+      if (isApi) json(res, 401, { code: "TDEI_SSO_REQUIRED", message: "Sign in to continue." });
+      else redirect(res, `${ctx.adminBase}/login`);
       return true;
     }
-    if (method === "POST" && (sub === "/api/roles/grant" || sub === "/api/roles/revoke")) {
-      let body: Record<string, unknown> = {};
-      const asForm = !(req.headers["content-type"] ?? "").includes("json");
-      try {
-        const text = await readBody(req);
-        body = asForm ? Object.fromEntries(new URLSearchParams(text)) : (JSON.parse(text) as Record<string, unknown>);
-      } catch {
-        json(res, 400, { code: "BAD_REQUEST", message: "Invalid request body." });
+
+    const forbidden = (): true => {
+      if (isApi) json(res, 403, { code: "FORBIDDEN", message: "You are not an admin for this scope." });
+      else html(res, 403, "<!doctype html><title>Forbidden</title><p>You are not an admin for this environment.</p>");
+      return true;
+    };
+
+    if (sub.startsWith("/api/roles") || (method === "POST" && sub.startsWith("/api/roles"))) {
+      if (!(await hasRole(pool, email, "admin", "*"))) return forbidden();
+      if (method === "GET" && sub === "/api/roles") {
+        json(res, 200, await listRoles(pool));
         return true;
       }
-      const target = String(body.email ?? "")
-        .trim()
-        .toLowerCase();
-      const env = String(body.env ?? "");
-      if (!EMAIL.test(target) || ![...ENVS, "*"].includes(env)) {
-        json(res, 400, {
-          code: "BAD_REQUEST",
-          message: "A valid email and environment (dev, stage, prod or *) are required.",
-        });
-        return true;
-      }
-      const done = (notice: string, status: number, payload: unknown): void => {
-        if (asForm) redirect(res, `${ctx.adminBase}?notice=${notice}`);
-        else json(res, status, payload);
-      };
-      const audit = (action: string, outcome: string): void =>
-        (ctx.audit ?? ((entry) => console.error(JSON.stringify(entry))))({
-          event: "analytics_role_change",
-          at: new Date().toISOString(),
-          action,
-          actor: email,
-          target,
-          env,
-          outcome,
-        });
-      if (sub.endsWith("/grant")) {
-        await grantRole(pool, { email: target, role: "admin", env, grantedBy: email });
-        audit("grant", "ok");
-        done("granted", 200, { ok: true });
-      } else {
+      if (method === "POST" && (sub === "/api/roles/grant" || sub === "/api/roles/revoke")) {
+        let body: Record<string, unknown> = {};
+        const asForm = !(req.headers["content-type"] ?? "").includes("json");
         try {
-          await revokeRole(pool, { email: target, role: "admin", env });
-          audit("revoke", "ok");
-          done("revoked", 200, { ok: true });
-        } catch (error) {
-          if (error instanceof Error && error.message === "LAST_ADMIN") {
-            audit("revoke", "last_admin");
-            done("last_admin", 409, { code: "LAST_ADMIN", message: "Cannot revoke the last all-environments admin." });
-          } else throw error;
+          const text = await readBody(req);
+          body = asForm ? Object.fromEntries(new URLSearchParams(text)) : (JSON.parse(text) as Record<string, unknown>);
+        } catch {
+          json(res, 400, { code: "BAD_REQUEST", message: "Invalid request body." });
+          return true;
         }
+        const target = String(body.email ?? "")
+          .trim()
+          .toLowerCase();
+        const env = String(body.env ?? "");
+        if (!EMAIL.test(target) || ![...ENVS, "*"].includes(env)) {
+          json(res, 400, {
+            code: "BAD_REQUEST",
+            message: "A valid email and environment (dev, stage, prod or *) are required.",
+          });
+          return true;
+        }
+        const done = (notice: string, status: number, payload: unknown): void => {
+          if (asForm) redirect(res, `${ctx.adminBase}?notice=${notice}`);
+          else json(res, status, payload);
+        };
+        const audit = (action: string, outcome: string): void =>
+          (ctx.audit ?? ((entry) => console.error(JSON.stringify(entry))))({
+            event: "analytics_role_change",
+            at: new Date().toISOString(),
+            action,
+            actor: email,
+            target,
+            env,
+            outcome,
+          });
+        if (sub.endsWith("/grant")) {
+          await grantRole(pool, { email: target, role: "admin", env, grantedBy: email });
+          audit("grant", "ok");
+          done("granted", 200, { ok: true });
+        } else {
+          try {
+            await revokeRole(pool, { email: target, role: "admin", env });
+            audit("revoke", "ok");
+            done("revoked", 200, { ok: true });
+          } catch (error) {
+            if (error instanceof Error && error.message === "LAST_ADMIN") {
+              audit("revoke", "last_admin");
+              done("last_admin", 409, {
+                code: "LAST_ADMIN",
+                message: "Cannot revoke the last all-environments admin.",
+              });
+            } else throw error;
+          }
+        }
+        return true;
       }
+      json(res, 404, { code: "NOT_FOUND", message: "Unknown admin route." });
+      return true;
+    }
+
+    const parsed = parseFilter(url, ctx.serverEnv);
+    if ("error" in parsed) {
+      if (isApi) json(res, 400, { code: "BAD_REQUEST", message: parsed.error });
+      else html(res, 400, `<!doctype html><title>Bad request</title><p>${parsed.error.replace(/[<>&]/g, "")}</p>`);
+      return true;
+    }
+    if (!(await hasRole(pool, email, "admin", parsed.filter.env === "all" ? "*" : parsed.filter.env)))
+      return forbidden();
+
+    if (method === "GET" && sub === "/api/summary") {
+      json(res, 200, await loadSummary(pool, parsed.filter));
+      return true;
+    }
+    if (method === "GET" && sub === "/api/user-tools") {
+      json(res, 200, await callsPerUserTool(pool, parsed.filter));
+      return true;
+    }
+    if (method === "GET" && sub === "") {
+      const canManageRoles = await hasRole(pool, email, "admin", "*");
+      html(
+        res,
+        200,
+        renderAdminPage({
+          summary: await loadSummary(pool, parsed.filter),
+          filter: { env: parsed.filter.env, profile: parsed.filter.profile, from: parsed.fromStr, to: parsed.toStr },
+          adminBase: ctx.adminBase,
+          email,
+          canManageRoles,
+          roles: canManageRoles ? await listRoles(pool) : [],
+          notice: NOTICES[url.searchParams.get("notice") ?? ""],
+        }),
+      );
       return true;
     }
     json(res, 404, { code: "NOT_FOUND", message: "Unknown admin route." });
     return true;
+  } catch (error) {
+    return storeUnavailable(res, isApi, error);
   }
-
-  const parsed = parseFilter(url, ctx.serverEnv);
-  if ("error" in parsed) {
-    if (isApi) json(res, 400, { code: "BAD_REQUEST", message: parsed.error });
-    else html(res, 400, `<!doctype html><title>Bad request</title><p>${parsed.error.replace(/[<>&]/g, "")}</p>`);
-    return true;
-  }
-  if (!(await hasRole(pool, email, "admin", parsed.filter.env === "all" ? "*" : parsed.filter.env))) return forbidden();
-
-  if (method === "GET" && sub === "/api/summary") {
-    json(res, 200, await loadSummary(pool, parsed.filter));
-    return true;
-  }
-  if (method === "GET" && sub === "/api/user-tools") {
-    json(res, 200, await callsPerUserTool(pool, parsed.filter));
-    return true;
-  }
-  if (method === "GET" && sub === "") {
-    const canManageRoles = await hasRole(pool, email, "admin", "*");
-    html(
-      res,
-      200,
-      renderAdminPage({
-        summary: await loadSummary(pool, parsed.filter),
-        filter: { env: parsed.filter.env, profile: parsed.filter.profile, from: parsed.fromStr, to: parsed.toStr },
-        adminBase: ctx.adminBase,
-        email,
-        canManageRoles,
-        roles: canManageRoles ? await listRoles(pool) : [],
-        notice: NOTICES[url.searchParams.get("notice") ?? ""],
-      }),
-    );
-    return true;
-  }
-  json(res, 404, { code: "NOT_FOUND", message: "Unknown admin route." });
-  return true;
 }
