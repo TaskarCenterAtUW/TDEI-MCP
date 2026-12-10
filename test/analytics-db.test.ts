@@ -76,6 +76,15 @@ test("analyticsConfig: port defaults to 5432 and a partial DB_* set is ignored",
   assert.equal(analyticsConfig({ DB_HOST: "h", DB_USER: "u" }).databaseUrl, undefined);
 });
 
+test("analyticsConfig: TDEI_ANALYTICS_ENABLED=false turns analytics off even with a complete DB_* set", () => {
+  const base = { DB_HOST: "h", DB_USER: "u", DB_PASSWORD: "p", DB_NAME: "d" };
+  for (const v of ["0", "false", "FALSE", "no", "off", " Off "]) {
+    assert.equal(analyticsConfig({ ...base, TDEI_ANALYTICS_ENABLED: v }).databaseUrl, undefined, v);
+  }
+  // Explicit enable (and unset, for local/other deploys) keeps the DB_*-driven behavior.
+  assert.equal(analyticsConfig({ ...base, TDEI_ANALYTICS_ENABLED: "true" }).databaseUrl, "postgres://u:p@h:5432/d");
+});
+
 test("analyticsConfig ignores connection-string variables; only DB_* turns analytics on", () => {
   assert.equal(analyticsConfig({ DATABASE_URL: "postgres://x@y/z" }).databaseUrl, undefined);
 });

@@ -31,9 +31,15 @@ function sslEnabled(value: string | undefined): boolean {
  * Reads the analytics settings. The database comes from DB_HOST, DB_PORT, DB_USER, DB_PASSWORD and DB_NAME.
  * Analytics stays off until host, user, password and name are all set. Set TDEI_ANALYTICS_DB_SSL=true
  * when the server enforces encrypted connections (for example Azure Database for PostgreSQL).
+ * TDEI_ANALYTICS_ENABLED=false is a kill switch: analytics (recorder, compaction, /admin) stays off
+ * even when DB_* are set. Unset (or true) keeps the DB_*-driven behavior for local/other deploys.
  */
 export function analyticsConfig(env: NodeJS.ProcessEnv = process.env): AnalyticsConfig {
-  const databaseUrl = urlFromDbSettings(env);
+  const enabledSetting = env.TDEI_ANALYTICS_ENABLED?.trim().toLowerCase();
+  const databaseUrl =
+    enabledSetting !== undefined && enabledSetting !== "" && ["0", "false", "no", "off"].includes(enabledSetting)
+      ? undefined
+      : urlFromDbSettings(env);
   return {
     ...(databaseUrl ? { databaseUrl } : {}),
     dbSsl: sslEnabled(env.TDEI_ANALYTICS_DB_SSL),
