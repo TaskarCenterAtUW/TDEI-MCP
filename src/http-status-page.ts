@@ -303,7 +303,7 @@ function tdeiBuildCommand() {
     const withQuery = names.extra.length > 0 ? '?with=' + names.extra.join(',') : '';
     const url = setupBase + '/' + scriptPath + withQuery;
     cmd = os === 'ps1'
-      ? 'Set-ExecutionPolicy Bypass -Scope Process -Force; irm ' + tdeiQuote(url + '.ps1') + ' | iex'
+      ? 'Set-ExecutionPolicy Bypass -Scope Process -Force; irm ' + tdeiQuote(setupBase + '/' + scriptPath + '.ps1' + withQuery) + ' | iex'
       : 'curl -fsSL ' + tdeiQuote(url) + ' | sh';
   }
   document.getElementById('tdei-command').textContent = cmd;
