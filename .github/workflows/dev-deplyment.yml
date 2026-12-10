@@ -23,6 +23,17 @@ jobs:
       image_digest: ${{ steps.build-image.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+      # A manual dispatch defaults to the repo's default branch (main), not dev:
+      # building that would deploy stale code over the gateway (all routes 404).
+      # Only the dev branch may be deployed by this workflow.
+      - name: Refuse to deploy anything but dev
+        env:
+          IS_DEV: ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'dev') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'dev') }}
+        run: |
+          if [[ "$IS_DEV" != "true" ]]; then
+            echo "::error::Deploy dev only deploys the dev branch. Re-run with --ref dev."
+            exit 1
+          fi
       # Deploy runs on merge, and CI runs on the PR — nothing else gates dev
       # (branch is unprotected), so refuse to ship a tree whose ci checks did
       # not pass. Filter by workflow name: this workflow's own check-runs are
