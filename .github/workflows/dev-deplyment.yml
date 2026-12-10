@@ -65,11 +65,27 @@ jobs:
               exit 1
               ;;
           esac
-      - uses: docker/login-action@v3
+      - uses: azure/login@v2
         with:
-          registry: ${{ secrets.REGISTRY_DOMAIN }}
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+          creds: ${{ secrets.TDEI_CORE_AZURE_CREDS }}
+      # Log in with the registry's CURRENT admin password, fetched through the
+      # deploy service principal, instead of the static REGISTRY_PASSWORD
+      # secret: that secret silently goes stale when the ACR admin password is
+      # renewed (deploys worked through 2026-12-09, then failed UNAUTHORIZED).
+      # The admin username is the registry name (first label of the domain).
+      - name: Log in to ACR
+        env:
+          REGISTRY_DOMAIN: ${{ secrets.REGISTRY_DOMAIN }}
+          RESOURCE_GROUP: GaussianRG
+        run: |
+          registry_name="${REGISTRY_DOMAIN%%.*}"
+          registry_password="$(az acr credential show --name "$registry_name" --resource-group "$RESOURCE_GROUP" --query 'passwords[0].value' --output tsv)"
+          if [[ -z "$registry_password" ]]; then
+            echo "::error::Could not read the current ACR admin password. The deploy service principal needs Microsoft.ContainerRegistry/registries/listCredentials/action on the registry (or renew REGISTRY_PASSWORD from 'az acr credential show')."
+            exit 1
+          fi
+          echo "::add-mask::$registry_password"
+          printf '%s' "$registry_password" | docker login "$REGISTRY_DOMAIN" --username "$registry_name" --password-stdin
       # vars.TDEI_NPX_PACKAGE stays empty until the CLI is published on npm.
       # Set that repository variable to tdei-mcp@<version> to switch every
       # install page/message from the git fallback to the npm spec.
