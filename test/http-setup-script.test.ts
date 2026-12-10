@@ -967,6 +967,10 @@ test("server status page is a 3-step installer with one generated command", () =
   assert.match(html, /action === 'install' \? who/);
   assert.match(html, /\.ps1/);
   assert.match(html, /\| iex/);
+  // Windows + both connectors: .ps1 must sit before ?with=, or the setup
+  // route serves the sh installer and PowerShell dies on `if ! command ...`.
+  assert.match(html, /scriptPath \+ '\.ps1' \+ withQuery/);
+  assert.doesNotMatch(html, /tdeiQuote\(url \+ '\.ps1'\)/);
   assert.match(html, /white-space: pre-wrap/);
   assert.doesNotMatch(html, /id="tdei-npx"/);
   assert.doesNotMatch(html, /id="tdei-details"/);
@@ -1035,6 +1039,9 @@ test("gateway page is a 3-step installer for every environment", { skip: !hasBui
     // setup plus the workspace companion, Remove maps to the global cleanup.
     assert.match(html, /"workspace":\{"name":"tdei-workspace-dev"/);
     assert.match(html, /\?with=' \+|with=.*\.join/);
+    // Windows + both connectors: .ps1 must sit before ?with= (see status-page test).
+    assert.match(html, /scriptPath \+ '\.ps1' \+ withQuery/);
+    assert.doesNotMatch(html, /tdeiQuote\(url \+ '\.ps1'\)/);
     // Every entry carries a real setup path. A missing `setup` makes the page
     // do `location.origin + undefined` (https://host.ioundefined/<client>).
     for (const entry of ["tdei-core-dev", "tdei-workspace-dev"]) {
