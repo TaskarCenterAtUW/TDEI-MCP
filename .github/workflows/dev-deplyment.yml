@@ -138,6 +138,9 @@ jobs:
           # from earlier revisions. Set the TDEI_ANALYTICS_ENABLED repository variable to
           # true (with DB_* secrets present) to re-enable.
           TDEI_ANALYTICS_ENABLED: ${{ vars.TDEI_ANALYTICS_ENABLED || 'false' }}
+          # /admin UI kill switch: anything but "true" means the route is not served at all
+          # (404), independent of the analytics DB switch above. Logging/OTEL is not gated.
+          TDEI_ADMIN_ENABLED: ${{ vars.TDEI_ADMIN_ENABLED || 'false' }}
           # Managed Postgres (Azure) enforces encrypted connections; the app only
           # uses SSL when this is set. Local Postgres stays unencrypted by default.
           TDEI_ANALYTICS_DB_SSL: ${{ vars.TDEI_ANALYTICS_DB_SSL || 'true' }}
@@ -165,7 +168,7 @@ jobs:
           # secret for sign-in codes and cookies (single replica, so this is fine).
           # Always carry the explicit switch value on the app; DB_* are only (re)set
           # when analytics is enabled, and the app ignores them while it is off.
-          env_vars=("TDEI_ANALYTICS_ENABLED=${TDEI_ANALYTICS_ENABLED}")
+          env_vars=("TDEI_ANALYTICS_ENABLED=${TDEI_ANALYTICS_ENABLED}" "TDEI_ADMIN_ENABLED=${TDEI_ADMIN_ENABLED}")
           if [[ "$TDEI_ANALYTICS_ENABLED" == "true" && -n "$DB_HOST" && -n "$DB_USER" && -n "$DB_PASSWORD" && -n "$DB_NAME" ]]; then
             env_vars+=("DB_HOST=${DB_HOST}" "DB_USER=${DB_USER}" "DB_PASSWORD=${DB_PASSWORD}" "DB_NAME=${DB_NAME}")
             if [[ -n "$DB_PORT" ]]; then env_vars+=("DB_PORT=${DB_PORT}"); fi

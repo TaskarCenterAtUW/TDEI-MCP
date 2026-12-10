@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { analyticsConfig } from "../src/analytics/config.js";
+import { adminEnabled, analyticsConfig } from "../src/analytics/config.js";
 import { runMigrations } from "../src/analytics/db.js";
 import { skipWithoutDb, withTestSchema } from "./helpers/analytics-db.js";
 
@@ -83,6 +83,14 @@ test("analyticsConfig: TDEI_ANALYTICS_ENABLED=false turns analytics off even wit
   }
   // Explicit enable (and unset, for local/other deploys) keeps the DB_*-driven behavior.
   assert.equal(analyticsConfig({ ...base, TDEI_ANALYTICS_ENABLED: "true" }).databaseUrl, "postgres://u:p@h:5432/d");
+});
+
+test("adminEnabled: defaults on; explicit false-values turn /admin off", () => {
+  assert.equal(adminEnabled({}), true);
+  assert.equal(adminEnabled({ TDEI_ADMIN_ENABLED: "true" }), true);
+  for (const v of ["0", "false", "FALSE", "no", "off", " Off "]) {
+    assert.equal(adminEnabled({ TDEI_ADMIN_ENABLED: v }), false, v);
+  }
 });
 
 test("analyticsConfig ignores connection-string variables; only DB_* turns analytics on", () => {
