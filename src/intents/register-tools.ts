@@ -84,6 +84,8 @@ const tcatQaReportsSchema = z.object({
   includeCustomMetadata: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),
   refresh: z.boolean().optional(),
+  execution: z.enum(["server", "client"]).optional(),
+  outputPath: z.string().trim().min(1).optional(),
 });
 
 const downloadDatasetSchema = z.object({
@@ -446,7 +448,9 @@ export function registerSemanticTools(
     module.getDatasetDetails(a, c),
   );
   tool("tdei_compare_datasets", D.compareDatasets, compareDatasetsSchema, (a, c) => module.compareDatasets(a, c));
-  tool("tdei_get_tcat_qa_reports", D.getTcatQaReports, tcatQaReportsSchema, (a, c) => module.getTcatQaReports(a, c));
+  tool("tdei_get_tcat_qa_reports", D.getTcatQaReports, tcatQaReportsSchema, (a, c) =>
+    a.execution === "client" ? module.planTcatQaClientScan(a, c) : module.getTcatQaReports(a, c),
+  );
   tool("tdei_download_dataset", D.downloadDataset, downloadDatasetSchema, (a, c) => module.downloadDataset(a, c));
   tool("tdei_publish_dataset", D.publishDataset, publishDatasetSchema, (a, c) => module.publishDataset(a, c));
   tool("tdei_delete_dataset", D.deleteDataset, deleteDatasetSchema, (a, c) => module.deleteDataset(a, c));
