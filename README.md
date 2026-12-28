@@ -659,13 +659,11 @@ pnpm build
 The tests cover the loopback callback and token exchange, SSO-triggered tool loading, tool calls, logout, and signed-out availability. `pnpm lint` runs the TypeScript compiler, oxlint, and a Prettier check; fix formatting with `pnpm format` (or verify with `pnpm format:check`). The same three commands run in CI and as the pre-commit hook.
 
 The hook also runs `pnpm knip`, `pnpm audit` and `pnpm secret-scan`. The secret
-scan uses [gitleaks](https://github.com/gitleaks/gitleaks) at the version pinned
-in `scripts/gitleaks.mjs`: the official release is downloaded on first use
-(needs network once), checked against its SHA-256 and cached in `node_modules`,
-so there is nothing to install. It scans exactly the staged files, redacts any
-match, and fails the commit on a finding or when gitleaks cannot be fetched. CI
-also runs a full-history trufflehog scan. Run gitleaks directly with
-`pnpm gitleaks <args>`.
+scan uses [gitleaks](https://github.com/gitleaks/gitleaks) when it is installed
+(`brew install gitleaks`) and falls back to trufflehog; it scans exactly the
+staged files, redacts any match, and fails the commit on a finding. CI still
+runs a full-history trufflehog scan, so a missing local scanner only skips the
+local gate.
 
 `pnpm test:installers` exercises the two installers directly and runs first in the
 pre-commit hook: it executes the served `curl ... | sh` wrapper against a
