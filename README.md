@@ -618,6 +618,23 @@ file-upload steps are rejected in v1. First built-in example:
 `workflow_download_osw_dataset_bundle` (listProjectGroups → listDatasetFiles →
 getOswFile → listJobs → job-download).
 
+## Gateway log API
+
+The hosted gateway can serve its own recent logs. It is off unless `TDEI_LOG_API_KEY` is set to 32 hex characters (`openssl rand -hex 16`).
+
+```bash
+curl -H "X-API-Key: $TDEI_LOG_API_KEY" "https://<gateway>/logs?lines=500&contains=504"
+```
+
+Query parameters: `lines` (default 500, maximum 5000), `contains` (case-insensitive text), `since` (ISO 8601 UTC time). Tokens, passwords and email addresses are redacted. Each tool call and TDEI API call adds one line:
+
+```
+<time> [tdei-core-production] [info] tool call name=… status=ok|error ms=… client=… user=…
+<time> [tdei-core-production] [info] api call tool=… method=GET path=/api/v1/… status=200 ms=… client=… user=…
+```
+
+`user` is a keyed hash of the caller's email. Find whose it is with `TDEI_LOG_API_KEY=<key> pnpm exec tsx scripts/log-user-tag.ts <email>...`; rotating the key changes every tag. nginx error lines are included when the key is set at container start. Lines are held in memory, so they are lost when the container restarts or scales to zero.
+
 ## Troubleshooting
 
 | Symptom                                                                          | What to check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

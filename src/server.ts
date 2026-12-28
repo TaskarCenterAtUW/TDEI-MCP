@@ -7,6 +7,7 @@ import { ensureSessionAuth } from "./auth/require-auth.js";
 import { BUILD } from "./build-info.js";
 import type { OpenApiMcpClient } from "./openapi/openapi-mcp-client.js";
 import { openApiMcpClient } from "./tdei-shared/openapi-provider.js";
+import { logToolCalls } from "./mcp/tool-call-log.js";
 import { errorResult } from "./mcp/responses.js";
 import { signInText } from "./mcp/errors.js";
 import { log } from "./mcp/log.js";
@@ -151,6 +152,7 @@ export async function createServer(
       ),
     },
   );
+  logToolCalls(server);
   const openApiToolsLifecycle = new OpenApiToolsLifecycle(
     server,
     auth,

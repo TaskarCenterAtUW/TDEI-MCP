@@ -1,3 +1,4 @@
+import { loggedFetch } from "../mcp/tool-call-log.js";
 import SwaggerParser from "@apidevtools/swagger-parser";
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
@@ -423,7 +424,7 @@ export class OpenApiMcpClient {
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const body = await buildBody();
       try {
-        response = await this.fetchImpl(url, {
+        response = await loggedFetch(this.fetchImpl, url, {
           method,
           headers,
           ...(body === undefined ? {} : { body }),

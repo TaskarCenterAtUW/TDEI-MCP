@@ -10,6 +10,7 @@ import { tdeiServerInstructions, type TdeiServerProfile } from "./intents/server
 import { registerSemanticTools } from "./intents/register-tools.js";
 import { SemanticIntentModule } from "./intents/semantic-intent-module.js";
 import type { PlaceResolver } from "./intents/place-resolver.js";
+import { logToolCalls } from "./mcp/tool-call-log.js";
 import { errorResult } from "./mcp/responses.js";
 import { signInText } from "./mcp/errors.js";
 import type { OpenApiClientLike } from "./tdei-user/composite-client.js";
@@ -82,6 +83,7 @@ export function createHttpSemanticServer(options: HttpSemanticServerOptions): Mc
       instructions: options.instructions ?? tdeiServerInstructions(options.profile ?? "core"),
     },
   );
+  logToolCalls(server);
   const auth = options.authManager;
   const module = new SemanticIntentModule({
     operations: new HttpTdeiOperations(
