@@ -217,8 +217,8 @@ test("tcat QA/QC inventory forwards the service filter and dataset paging", asyn
   await module.getTcatQaReports({ projectGroupId: "g1", serviceId: "svc-1" }, { accessToken: "token" });
 
   assert.deepEqual(
-    calls.map((call) => call.page).sort((a, b) => a - b),
-    [1, 2, 3, 4, 5],
+    calls.map((call) => call.page),
+    [1],
   );
   for (const call of calls) {
     assert.equal(call.pageSize, 50);

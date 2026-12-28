@@ -117,8 +117,8 @@ test("service filter scans every page and searches without needing a place", asy
   assert.equal(harness.searches[0]?.serviceId, "service-1");
   assert.equal(harness.searches[0]?.page, 1);
   assert.equal(harness.searches[0]?.pageSize, 50);
-  // One page window is issued up front; the short first page ends the scan.
-  assert.equal(harness.searches.length, 5);
+  // Pages are read one at a time; the short first page ends the scan.
+  assert.equal(harness.searches.length, 1);
   assert.deepEqual(harness.geocodes, []);
 });
 

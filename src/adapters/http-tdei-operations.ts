@@ -16,6 +16,7 @@ import type {
   ProjectGroup,
   ListProjectGroupsInput,
 } from "../intents/types.js";
+import { log } from "../mcp/log.js";
 
 function appendIfDefined(params: URLSearchParams, name: string, value: string | number | undefined): void {
   if (value !== undefined) params.set(name, String(value));
@@ -473,7 +474,10 @@ export class HttpTdeiOperations implements TdeiOperations {
       ...(options.body !== undefined ? { body: options.body } : {}),
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    return { status: response.status, text: await response.text(), headers: response.headers };
+    const text = await response.text();
+    if (url.pathname === "/api/v1/datasets")
+      log("info", `datasets response status=${response.status} chars=${text.length}`);
+    return { status: response.status, text, headers: response.headers };
   }
 
   private requestText(
