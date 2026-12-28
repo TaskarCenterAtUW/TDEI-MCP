@@ -272,7 +272,7 @@ export interface ListJobsData {
 export type JobRecord = Record<string, unknown>;
 
 /** Which rows a QA/QC report inventory should keep, based on report-link presence. */
-type TcatQaReportFilter = "all" | "with_reports" | "missing_reports";
+export type TcatQaReportFilter = "all" | "with_reports" | "missing_reports";
 
 export interface TcatQaReportsInput {
   projectGroupId?: string;
@@ -294,6 +294,19 @@ export interface TcatQaReportsInput {
   limit?: number;
   /** Bypass the short-lived read cache and scan the API again. */
   refresh?: boolean;
+  /** "client" returns a command for the caller's shell instead of scanning on the server. */
+  execution?: "server" | "client";
+  /** Client execution only: where the CSV is written on the caller's machine. */
+  outputPath?: string;
+}
+
+export interface TcatQaClientScanData {
+  execution: "client";
+  projectGroupId: string;
+  projectGroupName?: string;
+  outputPath: string;
+  command: string;
+  note: string;
 }
 
 /**

@@ -247,3 +247,23 @@ test("tcat QA/QC inventory falls back to the dataset id when metadata is empty",
   assert.equal(result.data.rows[0]?.name, "only-id");
   assert.equal(result.data.rows[0]?.version, undefined);
 });
+
+test("client execution returns a command without reading any dataset page", async () => {
+  const { module, calls } = harness({});
+  const result = await module.planTcatQaClientScan(
+    { projectGroupId: "g1", reportFilter: "missing_reports", limit: 50, outputPath: "~/out.csv" },
+    { accessToken: "token" },
+  );
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.equal(calls.length, 0);
+  assert.equal(result.data.outputPath, "~/out.csv");
+  assert.match(result.data.command, /^TDEI_TOKEN='token' node /);
+  assert.match(result.data.command, /"limit":50/);
+});
+
+test("client execution asks for a project group instead of guessing", async () => {
+  const { module } = harness({});
+  const result = await module.planTcatQaClientScan({}, { accessToken: "token" });
+  assert.equal(result.status, "needs_input");
+});

@@ -12,6 +12,7 @@ import { removedUnionFieldMessage, validateUnionConfig } from "./union-config.js
 import { downloadTransfer, renderTransferCurl, TRANSFER_NOTE } from "../tdei-shared/transfer-spec.js";
 import { createHash } from "node:crypto";
 import { signInText } from "../mcp/errors.js";
+import { buildTcatClientScanCommand } from "./tcat-client-scan.js";
 import type {
   CheckInclineBatchData,
   CheckInclineData,
@@ -69,6 +70,7 @@ import type {
   DataType,
   DatasetAsset,
   DatasetMatch,
+  TcatQaClientScanData,
   TcatQaReportRow,
   TcatQaReportsData,
   TcatQaReportsInput,
@@ -1758,6 +1760,72 @@ export class SemanticIntentModule {
       if (page === DATASET_SCAN_MAX_PAGES) truncated = true;
     }
     return { recordCount, pagesRead, truncated, stoppedEarly };
+  }
+
+  /**
+   * Client execution of the QA/QC report inventory: resolve the project group
+   * (one light call) and return a command the caller's machine runs. The
+   * server reads no dataset pages.
+   */
+  async planTcatQaClientScan(
+    input: TcatQaReportsInput = {},
+    context: RequestContext = {},
+  ): Promise<IntentResult<TcatQaClientScanData>> {
+    const resolved = await this.resolveSingleProjectGroup(
+      input,
+      context,
+      "Which project group should I read QA/QC reports for?",
+    );
+    if (resolved.status === "needs_input") {
+      return {
+        status: "needs_input",
+        missing: [
+          {
+            field: "projectGroupName",
+            question: resolved.question,
+            ...(resolved.allowedValues ? { allowedValues: resolved.allowedValues } : {}),
+          },
+        ],
+        accepted: { ...input },
+      };
+    }
+
+    const apiUrl = (this.dependencies.apiUrl ?? process.env.TDEI_API_URL?.trim() ?? "").replace(/\/+$/, "");
+    const cutoffMs = resolveCutoffMs(input.uploadedAfter, input.uploadedWithinDays);
+    const serviceId = input.serviceId?.trim();
+    const nameContains = input.nameContains?.trim();
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const outputPath = input.outputPath?.trim() || `${defaultClientDownloadsDir()}/tcat-qa-reports-${stamp}.csv`;
+    const command = buildTcatClientScanCommand(
+      {
+        apiUrl,
+        projectGroupId: resolved.id,
+        ...(serviceId ? { serviceId } : {}),
+        dataType: input.dataType ?? "osw",
+        status: input.status ?? "All",
+        latestPerName: input.latestPerName !== false,
+        reportFilter: input.reportFilter ?? "all",
+        ...(nameContains ? { nameContains } : {}),
+        ...(cutoffMs === undefined ? {} : { cutoffMs }),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
+        outputPath,
+      },
+      await this.resolveCurlToken(context),
+    );
+    return {
+      status: "complete",
+      data: {
+        execution: "client",
+        projectGroupId: resolved.id,
+        ...(resolved.name ? { projectGroupName: resolved.name } : {}),
+        outputPath,
+        command,
+        note:
+          "Run this command with your shell tool on the client machine (Node 18+), then report the counts it prints. " +
+          "It holds the caller's access token: do not repeat it to the user. " +
+          'If you cannot run it, call this tool again with execution "server".',
+      },
+    };
   }
 
   /**
