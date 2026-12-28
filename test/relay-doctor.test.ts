@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -116,9 +116,33 @@ test("autostart wrapper finds node at start time and the service points at it", 
     assert.ok(existsSync(wrapper));
     const body = readFileSync(wrapper, "utf-8");
     assert.match(body, /command -v node/);
-    assert.match(body, /--persist/);
+    assert.match(body, process.platform === "darwin" ? /--on-demand/ : /--persist/);
     assert.ok((statSync(wrapper).mode & 0o111) !== 0);
     execFileSync("sh", ["-n", wrapper]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("autostart install re-enables a disabled launchd service before loading it", (t) => {
+  if (process.platform !== "darwin") return t.skip("launchd is macOS only");
+  const home = setup();
+  try {
+    // A stand-in launchctl first on PATH, so the real service is never touched.
+    const bin = join(home, "bin");
+    const calls = join(home, "calls.log");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "launchctl"), `#!/bin/sh\necho "$1" >> '${calls}'\n`, { mode: 0o755 });
+    execFileSync(process.execPath, [join(home, ".tdei-mcp", "sso-callback-relay.cjs"), "--install-autostart"], {
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+        TDEI_AUTOSTART_DRY_RUN: "",
+      },
+    });
+    assert.deepEqual(readFileSync(calls, "utf-8").trim().split("\n"), ["bootout", "enable", "bootstrap"]);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
