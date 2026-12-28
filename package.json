@@ -52,6 +52,8 @@
     "check:tool-fields": "tsx scripts/generate-tool-fields.ts --check",
     "check:env-parity": "tsx scripts/check-env-parity.ts",
     "analytics:migrate": "tsx scripts/analytics-migrate.ts",
+    "analytics:migrate:dev": "tsx --env-file=.env.dev scripts/analytics-migrate.ts",
+    "analytics:migrate:watch": "tsx watch --env-file=.env.dev scripts/analytics-migrate.ts",
     "test": "node --import tsx --test test/**/*.test.ts",
     "test:installers": "node --import tsx --test test/installers.test.ts",
     "test:live": "node --env-file=.env --import tsx scripts/live-session-smoke.ts",
@@ -65,26 +67,27 @@
     "format:check": "prettier --check src test scripts",
     "test:coverage": "node --import tsx --test --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=70 --test-coverage-functions=72 test/**/*.test.ts",
     "audit": "pnpm audit --audit-level=moderate",
+    "gitleaks": "node scripts/gitleaks.mjs",
     "secret-scan": "bash scripts/secret-scan.sh",
     "precommit": "bash scripts/precommit.sh",
     "test:mutation": "stryker run"
   },
   "dependencies": {
-    "@apidevtools/swagger-parser": "^13.1.0",
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@apidevtools/swagger-parser": "^13.1.1",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/server": "^2.6.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@stryker-mutator/core": "^10.1.1",
-    "@types/node": "^26.6.6",
+    "@stryker-mutator/core": "^10.3.0",
+    "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "husky": "^9.1.7",
-    "knip": "^6.45.1",
+    "knip": "^6.59.0",
     "oxlint": "1.93.0",
-    "prettier": "^3.10.1",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
   }
 }
