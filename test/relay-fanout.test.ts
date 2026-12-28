@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,6 +15,7 @@ import {
   RELAY_IDLE_TIMEOUT_MS,
   RELAY_PORT,
   stopCallbackRelay,
+  suspendOnDemandRelay,
   writeRelayFiles,
 } from "../src/setup/relay.js";
 
@@ -162,7 +164,6 @@ test("relay redirects the browser so each gateway receives its own login cookie"
     gateways.push(right.server);
     // The relay reads its targets from HOME/.tdei-mcp on every callback; the
     // fallback list is empty so the file must be honored for success.
-    const { mkdirSync } = await import("node:fs");
     mkdirSync(join(home, ".tdei-mcp"), { recursive: true });
     writeFileSync(
       join(home, ".tdei-mcp", "sso-callback-targets.json"),
@@ -261,7 +262,6 @@ test("stopCallbackRelay stops the pid recorded by the previous install", async (
   const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   try {
     const exited = new Promise((resolve) => child.once("exit", resolve));
-    const { mkdirSync } = await import("node:fs");
     mkdirSync(join(home, ".tdei-mcp"), { recursive: true });
     writeFileSync(join(home, ".tdei-mcp", "sso-callback-relay.pid"), String(child.pid), "utf-8");
     assert.equal(stopCallbackRelay(home), true);
@@ -293,7 +293,61 @@ test("relay files merge gateways across installs into one targets file", () => {
   }
 });
 
-test("relay --install-autostart writes a login-time service that runs the relay with --persist", async () => {
+test("an on-demand relay answers the connection it was started for, then exits", async (t) => {
+  if (process.platform === "win32") return t.skip("on-demand relays are launchd only");
+  const home = mkdtempSync(join(tmpdir(), "tdei-relay-demand-"));
+  const { script } = writeRelayFiles(home, "https://gw.example", 8765);
+  const exits: Promise<unknown>[] = [];
+  // Stands in for launchd: accept, then start one relay per connection with the socket as stdin.
+  const launcher = createNetServer({ pauseOnConnect: true }, (socket) => {
+    const child = spawn(process.execPath, [script, "--on-demand"], {
+      env: { ...process.env, HOME: home, USERPROFILE: home },
+      stdio: [socket, "ignore", "ignore"],
+    });
+    exits.push(new Promise((resolve) => child.once("exit", resolve)));
+    child.once("spawn", () => socket.destroy());
+  });
+  await new Promise<void>((resolve) => launcher.listen(0, "127.0.0.1", resolve));
+  const { port } = launcher.address() as { port: number };
+  try {
+    const health = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(((await health.json()) as { onDemand?: boolean }).onDemand, true);
+    const callback = await fetch(`http://127.0.0.1:${port}/callback?code=abc&state=def`, { redirect: "manual" });
+    assert.equal(callback.status, 302);
+    assert.match(callback.headers.get("location") ?? "", /^https:\/\/gw\.example\/auth\/callback\?code=abc&state=def/);
+    assert.deepEqual(await Promise.all(exits), [0, 0]);
+    assert.equal(existsSync(join(home, ".tdei-mcp", "sso-callback-relay.pid")), false);
+  } finally {
+    await new Promise<void>((resolve) => launcher.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a local login unloads the on-demand service and can load it again", () => {
+  const home = mkdtempSync(join(tmpdir(), "tdei-relay-suspend-"));
+  try {
+    const calls: string[] = [];
+    const run = (args: string[]) => (calls.push(args[0] ?? ""), 0);
+    assert.equal(suspendOnDemandRelay(home, run, "darwin"), undefined);
+    const agents = join(home, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, "us.tdei.mcp.sso-relay.plist"), "", "utf-8");
+    assert.equal(suspendOnDemandRelay(home, run, "linux"), undefined);
+    assert.equal(
+      suspendOnDemandRelay(home, () => 1, "darwin"),
+      undefined,
+    );
+    assert.deepEqual(calls, []);
+    const resume = suspendOnDemandRelay(home, run, "darwin");
+    assert.ok(resume);
+    resume();
+    assert.deepEqual(calls, ["bootout", "bootstrap"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("relay --install-autostart writes a service that is on demand on macOS and persistent on Linux", async () => {
   const home = mkdtempSync(join(tmpdir(), "tdei-autostart-"));
   try {
     const { script } = writeRelayFiles(home, "https://gw.example", 8765);
@@ -304,7 +358,10 @@ test("relay --install-autostart writes a login-time service that runs the relay 
       const plist = readFileSync(join(home, "Library", "LaunchAgents", "us.tdei.mcp.sso-relay.plist"), "utf-8");
       assert.ok(plist.includes("run-relay.sh"));
       assert.ok(readFileSync(join(home, ".tdei-mcp", "run-relay.sh"), "utf-8").includes(script));
-      assert.match(plist, /RunAtLoad/);
+      // launchd holds the port; nothing may start at login or be kept alive.
+      assert.match(plist, /<key>SockServiceName<\/key><string>8765<\/string>/);
+      assert.match(plist, /inetdCompatibility/);
+      assert.doesNotMatch(plist, /RunAtLoad|KeepAlive/);
     } else if (process.platform === "linux") {
       const unit = readFileSync(join(home, ".config", "systemd", "user", "tdei-mcp-sso-relay.service"), "utf-8");
       assert.match(unit, /run-relay\.sh/);

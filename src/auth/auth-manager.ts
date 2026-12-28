@@ -8,7 +8,7 @@ import { getConfig, TDEI_SSO_CLIENT_ID } from "../config.js";
 import { clearSharedSession, expiresAtForTokens, loadSharedSession, saveSharedSession } from "./shared-session.js";
 import { preflightSsoLogin } from "./sso-preflight.js";
 import { renderSsoErrorPage, renderSsoResultPage } from "./sso-callback-page.js";
-import { RELAY_PID_NAME, relayDir } from "../setup/relay.js";
+import { RELAY_PID_NAME, RELAY_PORT, relayDir, suspendOnDemandRelay } from "../setup/relay.js";
 import type {
   AuthStatus,
   SsoLoginOptions,
@@ -409,13 +409,17 @@ export class AuthManager {
       // sees EADDRINUSE, so one immediate retry flakes. A foreign holder
       // fails fast instead — waiting cannot free a port held by another
       // backend such as TDEI-Orchestrator.
+      let resumeRelay: (() => void) | undefined;
       const bindLoopback = async (): Promise<void> => {
         const port = Number(callbackUrl.port);
         const host = callbackUrl.hostname;
         if ((await tryBindLoopback(listener, port, host)) === "bound") return;
-        // First attempt hit EADDRINUSE: replace our own stale relay when the
-        // pid file names it, then poll until the port frees up.
-        if (!(await stopOwnRelay())) throw Object.assign(new Error("EADDRINUSE"), { code: "EADDRINUSE" });
+        // First attempt hit EADDRINUSE: borrow the port from the on-demand
+        // service, or replace our own stale relay when the pid file names it,
+        // then poll until the port frees up.
+        if (port === RELAY_PORT) resumeRelay = suspendOnDemandRelay(homedir());
+        if (!resumeRelay && !(await stopOwnRelay()))
+          throw Object.assign(new Error("EADDRINUSE"), { code: "EADDRINUSE" });
         for (let attempt = 0; attempt < BIND_RETRY_ATTEMPTS; attempt += 1) {
           // oxlint-disable-next-line no-await-in-loop -- each attempt must observe the previous wait
           await new Promise((resolve) => setTimeout(resolve, BIND_RETRY_INTERVAL_MS));
@@ -428,7 +432,10 @@ export class AuthManager {
       let holder: PortHolder = "unknown";
       try {
         await bindLoopback();
+        // Hand the port back once this login closes its listener.
+        if (resumeRelay) listener.once("close", resumeRelay);
       } catch (error) {
+        resumeRelay?.();
         if (!isRelayPortConflict(error)) throw error;
         // The port is still held after our own relay was given time to exit
         // (or no pid file named it at all). Name the actual holder so the

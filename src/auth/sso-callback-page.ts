@@ -97,7 +97,8 @@ button, a.btn { display: inline-block; margin: 6px 4px; padding: 9px 16px; borde
 </section>
 <section id="missing" hidden>
 <h1>Sign-in helper is not running</h1>
-<p>After you sign in, TDEI sends you back to a small helper on this computer (<code>127.0.0.1:8765</code>). It is not answering, so the sign-in would end on a &ldquo;can&rsquo;t reach this page&rdquo; screen. (Setup normally starts it automatically at login. If it was stopped or never registered, start it by hand below.)</p>
+<p>After you sign in, TDEI sends you back to a small helper on this computer (<code>127.0.0.1:8765</code>). It is not answering, so the sign-in would end on a &ldquo;can&rsquo;t reach this page&rdquo; screen. (Setup normally makes it start automatically. If it was turned off or never registered, start it by hand below.)</p>
+<p id="unconfirmed" hidden><strong>The helper may be running after all.</strong> Your browser has not been allowed to check it. If it asked to let this site reach apps on this device, allow that and check again, or choose Continue anyway.</p>
 <ol class="steps">
 <li>Start it in a terminal: <code>${escapeHtml(RELAY_START_COMMAND)}</code></li>
 <li>If that file is missing, run the TDEI MCP setup again from your install page.</li>
@@ -113,6 +114,7 @@ button, a.btn { display: inline-block; margin: 6px 4px; padding: 9px 16px; borde
   var healthUrl = ${jsString(relayHealthUrl)};
   var checking = document.getElementById("checking");
   var missing = document.getElementById("missing");
+  var unconfirmed = document.getElementById("unconfirmed");
   // Only a fast connection failure proves the helper is down. A timeout
   // (hung socket, or a browser waiting on a local-network permission prompt)
   // and Safari (blocks http://127.0.0.1 from an https page, so it cannot
@@ -132,11 +134,27 @@ button, a.btn { display: inline-block; margin: 6px 4px; padding: 9px 16px; borde
       .catch(function (error) {
         clearTimeout(cut);
         if (error && error.name === "AbortError") { go(); return; }
-        attempts += 1;
-        if (auto && attempts < 4) { setTimeout(function () { probe(true); }, 1000); return; }
-        checking.hidden = true;
-        missing.hidden = false;
+        loopbackPermission().then(function (state) {
+          if (state === "denied") { go(); return; }
+          attempts += 1;
+          if (auto && attempts < 4) { setTimeout(function () { probe(true); }, 1000); return; }
+          unconfirmed.hidden = state !== "prompt";
+          checking.hidden = true;
+          missing.hidden = false;
+        });
       });
+  }
+  // Chrome gates https -> 127.0.0.1 fetches behind a permission. When it is
+  // denied the fetch fails exactly like a stopped helper, but the sign-in
+  // itself still works: its redirect is a top-level navigation, which the
+  // permission does not cover. Browsers without this permission: "unknown".
+  function loopbackPermission() {
+    try {
+      return navigator.permissions.query({ name: "loopback-network" })
+        .then(function (status) { return status.state; }, function () { return "unknown"; });
+    } catch (error) {
+      return Promise.resolve("unknown");
+    }
   }
   document.getElementById("retry").addEventListener("click", function () { probe(false); });
   probe(true);

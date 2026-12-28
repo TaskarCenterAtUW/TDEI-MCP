@@ -593,9 +593,9 @@ if (!isLoopbackServer && !process.env.TDEI_NO_RELAY) {
       try { process.kill(oldPid); } catch {}
     }
   } catch {}
-  // Preferred: a login-time service (launchd / systemd user unit / Task
-  // Scheduler) keeps the relay up, so a client-initiated first sign-in never
-  // finds it missing. Fallback: a detached relay that exits after 10 min idle.
+  // Preferred: a service (on-demand with launchd, login-time with a systemd
+  // user unit / Task Scheduler), so a client-initiated first sign-in never
+  // finds the relay missing. Fallback: a detached relay that exits after 10 min idle.
   let relayAutostart = false;
   if (!process.env.TDEI_NO_AUTOSTART) {
     try {
@@ -611,7 +611,7 @@ if (!isLoopbackServer && !process.env.TDEI_NO_RELAY) {
     child.unref();
   }
   console.log(relayAutostart
-    ? \`[tdei-mcp] Local SSO callback relay on http://127.0.0.1:\${callbackPortRaw}/callback now starts at login and stays running (remove with: node ~/.tdei-mcp/sso-callback-relay.cjs --remove-autostart); it redirects the browser to this gateway and any other installed TDEI gateway\`
+    ? \`[tdei-mcp] Local SSO callback relay on http://127.0.0.1:\${callbackPortRaw}/callback \${process.platform === "darwin" ? "now starts on demand, only when a sign-in needs it" : "now starts at login and stays running"} (remove with: node ~/.tdei-mcp/sso-callback-relay.cjs --remove-autostart); it redirects the browser to this gateway and any other installed TDEI gateway\`
     : \`[tdei-mcp] Local SSO callback relay listening on http://127.0.0.1:\${callbackPortRaw}/callback (autostart unavailable: it exits after 10 min idle so the shared port stays free for other local backends; restarted on demand at the next sign-in; redirects the browser to this gateway and any other installed TDEI gateway)\`);
 }
 `;

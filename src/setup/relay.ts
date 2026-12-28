@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { publicAuthCallbackUrl } from "../sso-public-callback.js";
@@ -9,9 +9,11 @@ import { publicAuthCallbackUrl } from "../sso-public-callback.js";
  * http://127.0.0.1:8765/callback, so a small relay on the CLIENT machine
  * forwards that hit to the hosted gateway(s).
  *
- * Lifecycle: the installer registers a login-time service that keeps the
- * relay running (so client-initiated first sign-ins always work). Without
- * that service (TDEI_NO_AUTOSTART, unsupported OS) the relay is started by
+ * Lifecycle: on macOS the installer registers an on-demand launchd service:
+ * launchd holds the port and starts the relay only when a sign-in connects,
+ * one short-lived process per connection, so nothing runs at login. On Linux
+ * and Windows it registers a login-time service that keeps the relay running.
+ * Without that service (TDEI_NO_AUTOSTART, unsupported OS) the relay is started by
  * the installer and exits after 10 minutes idle so the shared
  * loopback port (127.0.0.1:8765) is freed for other tools on the same
  * machine (for example the TDEI-Orchestrator backend, which must bind 8765
@@ -37,7 +39,7 @@ export const RELAY_TARGETS_NAME = "sso-callback-targets.json";
 export const RELAY_PID_NAME = "sso-callback-relay.pid";
 const MAX_TARGETS = 5;
 /** Bumped when the relay program changes; /health reports it so `doctor` can spot a stale relay. */
-export const RELAY_VERSION = 2;
+export const RELAY_VERSION = 3;
 export const RELAY_WRAPPER_NAME = "run-relay.sh";
 export const RELAY_LOG_NAME = "relay.log";
 /** The service log is truncated at this size so it can never fill the disk. */
@@ -89,6 +91,7 @@ function readRelayTargetsFile(dir: string): string[] {
  */
 export function buildRelayProgram(fallbackCallbackUrls: readonly string[], port: number): string {
   return `const http = require("node:http");
+const net = require("node:net");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -98,11 +101,13 @@ const relayDir = path.join(os.homedir(), ".tdei-mcp");
 const targetsFile = path.join(relayDir, ${JSON.stringify(RELAY_TARGETS_NAME)});
 const pidFile = path.join(relayDir, ${JSON.stringify(RELAY_PID_NAME)});
 
-// --persist: started by the login-time service (launchd/systemd/Task
-// Scheduler), so it must stay up and never idle-exit. --install-autostart /
-// --remove-autostart register or remove that service and exit.
+// --persist: started by the login-time service (systemd/Task Scheduler), so
+// it must stay up and never idle-exit. --on-demand: started by launchd for one
+// connection, passed as stdin; it answers that and exits. --install-autostart /
+// --remove-autostart register or remove the service and exit.
 const ARGS = process.argv.slice(2);
 const PERSIST = ARGS.includes("--persist");
+const ON_DEMAND = ARGS.includes("--on-demand");
 if (ARGS.includes("--install-autostart") || ARGS.includes("--remove-autostart")) {
   process.exit(manageAutostart(ARGS.includes("--remove-autostart")) ? 0 : 1);
 }
@@ -121,7 +126,7 @@ function manageAutostart(remove) {
   // node that installed the relay is upgraded or removed (nvm, brew), the
   // wrapper finds another node at start time instead of dying silently.
   const wrapper = path.join(relayDir, ${JSON.stringify(RELAY_WRAPPER_NAME)});
-  function writeWrapper() {
+  function writeWrapper(mode) {
     const body = [
       "#!/bin/sh",
       "NODE=" + shq(node),
@@ -132,7 +137,7 @@ function manageAutostart(remove) {
       "  done",
       "fi",
       '[ -x "$NODE" ] || { echo "tdei relay: node not found" >&2; exit 1; }',
-      'exec "$NODE" ' + shq(script) + " --persist",
+      'exec "$NODE" ' + shq(script) + " " + mode,
       "",
     ].join("\\n");
     fs.writeFileSync(wrapper, body, { mode: 0o755 });
@@ -145,22 +150,36 @@ function manageAutostart(remove) {
       run("launchctl", ["bootout", domain + "/" + label]);
       if (remove) { try { fs.unlinkSync(file); } catch {} return true; }
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      writeWrapper();
+      writeWrapper("--on-demand");
+      // On-demand relays are too short-lived to record a pid; drop an old one
+      // so nothing signals an unrelated process that reuses the number.
+      try { fs.unlinkSync(pidFile); } catch {}
       const plist = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
         '<plist version="1.0"><dict>',
         "<key>Label</key><string>" + label + "</string>",
         "<key>ProgramArguments</key><array><string>/bin/sh</string><string>" + xml(wrapper) + "</string></array>",
-        "<key>RunAtLoad</key><true/>",
-        "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>",
-        "<key>StandardOutPath</key><string>" + xml(logFile) + "</string>",
+        "<key>inetdCompatibility</key><dict><key>Wait</key><false/></dict>",
+        "<key>Sockets</key><dict><key>Listeners</key><dict>",
+        "<key>SockNodeName</key><string>127.0.0.1</string>",
+        "<key>SockServiceName</key><string>" + port + "</string>",
+        "<key>SockFamily</key><string>IPv4</string>",
+        "</dict></dict>",
         "<key>StandardErrorPath</key><string>" + xml(logFile) + "</string>",
         "</dict></plist>",
         "",
       ].join("\\n");
       fs.writeFileSync(file, plist, "utf-8");
-      return run("launchctl", ["bootstrap", domain, file]) === 0;
+      // launchd remembers a disabled label across reinstalls and refuses to
+      // bootstrap it, so clear that first. Opt out with --remove-autostart.
+      run("launchctl", ["enable", domain + "/" + label]);
+      // bootstrap fails while the previous service is still shutting down.
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        if (attempt > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+        if (run("launchctl", ["bootstrap", domain, file]) === 0) return true;
+      }
+      return false;
     }
     if (process.platform === "linux") {
       const file = path.join(home, ".config", "systemd", "user", "tdei-mcp-sso-relay.service");
@@ -170,7 +189,7 @@ function manageAutostart(remove) {
         return true;
       }
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      writeWrapper();
+      writeWrapper("--persist");
       const unit = [
         "[Unit]",
         "Description=TDEI MCP SSO callback relay",
@@ -229,13 +248,13 @@ function capLog() {
 }
 capLog();
 if (PERSIST) setInterval(capLog, 60 * 60 * 1000).unref();
-try { fs.writeFileSync(pidFile, String(process.pid), "utf-8"); } catch {}
+if (!ON_DEMAND) try { fs.writeFileSync(pidFile, String(process.pid), "utf-8"); } catch {}
 
 const TRY_PARAM = ${JSON.stringify(RELAY_TRY_PARAM)};
 const IDLE_TIMEOUT_MS = ${RELAY_IDLE_TIMEOUT_MS};
 let idleTimer = null;
 function armIdleTimer() {
-  if (PERSIST) return;
+  if (PERSIST || ON_DEMAND) return;
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     try {
@@ -296,7 +315,7 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && url.pathname === "/health") {
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    res.end(JSON.stringify({ ok: true, service: "tdei-mcp-sso-relay", version: ${RELAY_VERSION}, persist: PERSIST }));
+    res.end(JSON.stringify({ ok: true, service: "tdei-mcp-sso-relay", version: ${RELAY_VERSION}, persist: PERSIST, onDemand: ON_DEMAND }));
     return;
   }
   res.writeHead(404);
@@ -321,9 +340,38 @@ server.on("error", (error) => {
   process.exit(1);
 });
 server.on("listening", () => console.log("relay v${RELAY_VERSION} listening on 127.0.0.1:" + port));
-server.listen(port, "127.0.0.1");
-armIdleTimer();
+if (ON_DEMAND) {
+  // One request, then exit. The timer covers a browser that opens a spare
+  // connection and never sends anything on it.
+  server.maxRequestsPerSocket = 1;
+  const socket = new net.Socket({ fd: 0, readable: true, writable: true });
+  socket.on("error", () => process.exit(0));
+  socket.on("close", () => process.exit(0));
+  setTimeout(() => process.exit(0), 30000);
+  server.emit("connection", socket);
+} else {
+  server.listen(port, "127.0.0.1");
+  armIdleTimer();
+}
 `;
+}
+
+/**
+ * macOS: launchd itself holds the relay port, so a local login that must bind
+ * it has to unload the service first. Returns a function that loads it again,
+ * or undefined when there is no loaded service to unload.
+ */
+export function suspendOnDemandRelay(
+  home: string,
+  run: (args: string[]) => number | null = (args) => spawnSync("launchctl", args, { stdio: "ignore" }).status,
+  platform: NodeJS.Platform = process.platform,
+): (() => void) | undefined {
+  if (platform !== "darwin") return undefined;
+  const plist = join(home, "Library", "LaunchAgents", `${RELAY_SERVICE_LABEL}.plist`);
+  if (!existsSync(plist)) return undefined;
+  const domain = `gui/${process.getuid?.() ?? 501}`;
+  if (run(["bootout", `${domain}/${RELAY_SERVICE_LABEL}`]) !== 0) return undefined;
+  return () => void run(["bootstrap", domain, plist]);
 }
 
 export function isLoopbackOrigin(origin: string): boolean {
@@ -375,9 +423,9 @@ export function stopCallbackRelay(home: string): boolean {
 
 /**
  * Writes the relay files and makes the relay available. By default it also
- * registers a login-time service (launchd, systemd user unit or Task
- * Scheduler) that keeps the relay running, so a client-initiated first
- * sign-in always finds it listening. If that is unsupported, fails or is
+ * registers a service (on-demand with launchd, login-time with a systemd user
+ * unit or Task Scheduler), so a client-initiated first sign-in always gets an
+ * answer on the port. If that is unsupported, fails or is
  * disabled (autostart=false or TDEI_NO_AUTOSTART), the relay is started
  * detached instead; that one exits after 10 minutes idle (see
  * RELAY_IDLE_TIMEOUT_MS) and is restarted on demand. Returns the script path.
