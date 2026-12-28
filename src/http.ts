@@ -5,9 +5,7 @@ import { WebStandardStreamableHTTPServerTransport, type McpServer } from "@model
 import { getConfig, TdeiConfigError, TDEI_SSO_CLIENT_ID } from "./config.js";
 import { AuthManager, extractAuthIdentity, injectAccessToken } from "./auth/auth-manager.js";
 import { normalizeClient, runWithAnalyticsContext, setAnalyticsEmail } from "./analytics/context.js";
-import { adminCallbackResult, isLoopbackHost, resolveAdminEmail } from "./analytics/admin-auth.js";
-import { handleAdminRequest } from "./analytics/admin-routes.js";
-import { analyticsConfig } from "./analytics/config.js";
+import { adminEnabled, analyticsConfig } from "./analytics/config.js";
 import { startCompaction } from "./analytics/compaction.js";
 import { getPool, runMigrations } from "./analytics/db.js";
 import { getRecorder, initRecorder } from "./analytics/recorder.js";
@@ -639,7 +637,14 @@ export async function serveHttp(
         }
 
         const adminBase = gatewaySlug ? `/${gatewaySlug}/admin` : "/admin";
-        if (url.pathname === adminBase || url.pathname.startsWith(`${adminBase}/`)) {
+        // /admin is completely off unless TDEI_ADMIN_ENABLED allows it: the route is not
+        // registered (requests fall through to 404) and the admin modules are not even
+        // imported — they are excluded from the published package.
+        if (adminEnabled() && (url.pathname === adminBase || url.pathname.startsWith(`${adminBase}/`))) {
+          const [{ handleAdminRequest }, { resolveAdminEmail, isLoopbackHost }] = await Promise.all([
+            import("./analytics/admin-routes.js"),
+            import("./analytics/admin-auth.js"),
+          ]);
           const analytics = analyticsConfig();
           const secret = oauthSigningSecret();
           const handled = await handleAdminRequest(request, response, {
@@ -849,14 +854,20 @@ export async function serveHttp(
               return;
             }
             // Only reached without an MCP client sign-in pending: finishes an admin page sign-in.
-            const adminResult = await adminCallbackResult({
-              url,
-              cookieHeader: request.headers.cookie,
-              secret: oauthSigningSecret(),
-              secure: publicBaseUrl.startsWith("https://"),
-              adminPath: `/${gatewaySlug}/admin`,
-              exchangeCode,
-            });
+            // Skipped when /admin is disabled (the admin modules are excluded from the
+            // published package and must not be imported then).
+            const adminResult = adminEnabled()
+              ? await (
+                  await import("./analytics/admin-auth.js")
+                ).adminCallbackResult({
+                  url,
+                  cookieHeader: request.headers.cookie,
+                  secret: oauthSigningSecret(),
+                  secure: publicBaseUrl.startsWith("https://"),
+                  adminPath: `/${gatewaySlug}/admin`,
+                  exchangeCode,
+                })
+              : undefined;
             if (adminResult) {
               sendOAuth(response, adminResult);
               return;

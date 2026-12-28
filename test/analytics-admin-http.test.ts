@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -43,6 +43,36 @@ test("the gateway serves /<slug>/admin and answers 503 while analytics is not co
   } finally {
     await handle.close();
   }
+});
+
+test("with TDEI_ADMIN_ENABLED=false the gateway does not serve /admin at all (404 fallthrough)", async () => {
+  process.env.TDEI_ADMIN_ENABLED = "false";
+  clearDbEnv();
+  setRecorder(undefined);
+  const handle = await serveTestHttp({ gatewaySlug: "tdei-core-dev" });
+  try {
+    for (const path of ["/tdei-core-dev/admin", "/tdei-core-dev/admin/login", "/tdei-core-dev/admin/api/summary"]) {
+      const res = await fetch(`${handle.url}${path}`, { redirect: "manual" });
+      assert.equal(res.status, 404, path);
+    }
+  } finally {
+    delete process.env.TDEI_ADMIN_ENABLED;
+    await handle.close();
+  }
+});
+
+test("published package excludes the /admin modules and http.ts loads them only lazily", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { files: string[] };
+  for (const mod of ["admin-auth", "admin-page", "admin-routes", "queries", "roles"]) {
+    assert.ok(pkg.files.includes(`!dist/analytics/${mod}.js`), `${mod}.js must be excluded from the published package`);
+    assert.ok(
+      pkg.files.includes(`!dist/analytics/${mod}.d.ts`),
+      `${mod}.d.ts must be excluded from the published package`,
+    );
+  }
+  const http = readFileSync(new URL("../src/http.ts", import.meta.url), "utf-8");
+  assert.doesNotMatch(http, /^import [^\n]*analytics\/(admin-routes|admin-auth)\.js/m);
+  assert.match(http, /import\("\.\/analytics\/admin-routes\.js"\)/);
 });
 
 test("with a database, an anonymous browser is sent to the admin sign-in", skipWithoutDb, async () => {

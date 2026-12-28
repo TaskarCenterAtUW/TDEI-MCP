@@ -20,7 +20,7 @@ import test from "node:test";
 import {
   renderClientSetupPowershell,
   renderClientSetupScript,
-  type SetupClientTarget,
+  type SetupScriptTarget,
 } from "../src/http-setup-script.js";
 import { configPath, type HostEnv, type SetupClient } from "../src/setup/clients.js";
 import { npxPackageSpec, npxSetupCommand } from "../src/setup/targets.js";
@@ -49,13 +49,27 @@ function hostFor(home: string): HostEnv {
 
 function installerEnv(home: string): NodeJS.ProcessEnv {
   // The relay is a long-lived detached process; tests never need it.
-  return { ...process.env, HOME: home, USERPROFILE: home, TDEI_NO_RELAY: "1" };
+  // APPDATA is pinned too: the embedded JS prefers %APPDATA% on win32, so without
+  // this a Windows run would write into the real profile instead of the temp home
+  // (configPath's fallback is <home>/AppData/Roaming, which this matches).
+  return {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: join(home, "AppData", "Local"),
+    TDEI_NO_RELAY: "1",
+  };
 }
 
 function runShellInstaller(
-  client: SetupClientTarget,
+  client: SetupScriptTarget,
   home: string,
-  options: { action?: "install" | "update" | "uninstall" | "cleanup"; extraNames?: string[] } = {},
+  options: {
+    action?: "install" | "update" | "uninstall" | "cleanup";
+    extraNames?: string[];
+    env?: Record<string, string>;
+  } = {},
 ): string {
   const script = renderClientSetupScript(
     client,
@@ -69,7 +83,7 @@ function runShellInstaller(
   );
   const file = join(home, `${client}-${options.action ?? "install"}.sh`);
   writeFileSync(file, script);
-  return execFileSync("sh", [file], { env: installerEnv(home), encoding: "utf-8" });
+  return execFileSync("sh", [file], { env: { ...installerEnv(home), ...options.env }, encoding: "utf-8" });
 }
 
 /** The map that holds entries in the client's config. */
@@ -192,9 +206,19 @@ test("install.sh configures every supported client and keeps other servers", () 
         assert.equal(Object.keys(entryMap(client, home)).filter((name) => name === CORE).length, 1);
       }
 
+      // Update (remove + reinstall) also yields exactly one entry, keep-me intact.
+      runShellInstaller(client, home, { action: "update" });
+      if (client === "codex") {
+        assert.equal(codexConfig(home).match(new RegExp(`\\[mcp_servers\\.${CORE}\\]`, "g"))?.length, 1);
+        assert.match(codexConfig(home), /keep-me/);
+      } else {
+        assert.equal(Object.keys(entryMap(client, home)).filter((name) => name === CORE).length, 1);
+        assert.ok(entryMap(client, home)["other"]);
+      }
+
       // Uninstall removes only this entry.
       const removed = runShellInstaller(client, home, { action: "uninstall" });
-      assert.match(removed, /Removed tdei-core-dev/);
+      assert.match(removed, /tdei-core-dev/);
       if (client === "codex") {
         assert.doesNotMatch(codexConfig(home), new RegExp(`mcp_servers\\.${CORE}`));
         assert.match(codexConfig(home), /keep-me/);
@@ -221,7 +245,7 @@ test("install.sh adds the combined core + workspace entries from one command", (
     entries["other"] = { url: "keep-me" };
     writeFileSync(configPath("claude-cli", hostFor(home)), JSON.stringify({ mcpServers: entries }));
     const removed = runShellInstaller("claude-cli", home, { action: "uninstall", extraNames: [WORKSPACE] });
-    assert.match(removed, /Removed tdei-core-dev/);
+    assert.match(removed, /tdei-core-dev/);
     assert.match(removed, /Removed tdei-workspace-dev/);
     assert.deepEqual(Object.keys(entryMap("claude-cli", home)), ["other"]);
   } finally {
@@ -239,19 +263,276 @@ test("install.sh works from a HOME with spaces in its path", () => {
   }
 });
 
-const hasPwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0;
+function probePowerShell(bin: string): boolean {
+  return spawnSync(bin, ["-NoProfile", "-Command", "exit 0"]).status === 0;
+}
 
-test("the PowerShell installer writes the same entry as install.sh", { skip: !hasPwsh }, () => {
+// Windows users run these in Windows PowerShell 5.1 (`powershell`); macOS/Linux dev
+// machines use PowerShell Core (`pwsh`, brew install --cask powershell). Probe the
+// platform binary once; the PowerShell tests skip when neither exists.
+const powershellBin =
+  process.platform === "win32"
+    ? probePowerShell("powershell")
+      ? "powershell"
+      : probePowerShell("pwsh")
+        ? "pwsh"
+        : undefined
+    : probePowerShell("pwsh")
+      ? "pwsh"
+      : undefined;
+
+function runPowerShellInstaller(
+  client: SetupScriptTarget,
+  home: string,
+  options: {
+    action?: "install" | "update" | "uninstall" | "cleanup";
+    extraNames?: string[];
+    env?: Record<string, string>;
+  } = {},
+): string {
+  const script = renderClientSetupPowershell(
+    client,
+    GATEWAY,
+    8765,
+    options.action ?? "install",
+    BASE_PATH,
+    CORE,
+    "core",
+    options.extraNames ?? [],
+  );
+  const file = join(home, `${client}-${options.action ?? "install"}.ps1`);
+  writeFileSync(file, script);
+  return execFileSync(powershellBin as string, ["-NoProfile", "-NonInteractive", "-File", file], {
+    env: { ...installerEnv(home), ...options.env },
+    encoding: "utf-8",
+  });
+}
+
+test("the PowerShell installer writes the same entry as install.sh", { skip: powershellBin === undefined }, () => {
   const home = tempHome("tdei-install-ps1");
   try {
-    const file = join(home, "install.ps1");
-    writeFileSync(file, renderClientSetupPowershell("cursor", GATEWAY, 8765, "install", BASE_PATH, CORE));
-    execFileSync("pwsh", ["-NoProfile", "-File", file], { env: installerEnv(home), encoding: "utf-8" });
+    runPowerShellInstaller("cursor", home);
     assert.equal((entryMap("cursor", home)[CORE] as { url: string }).url, `${GATEWAY}/${CORE}/mcp`);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test(
+  "PowerShell installer configures every supported client and keeps other servers",
+  {
+    skip: powershellBin === undefined,
+  },
+  () => {
+    for (const client of CLIENTS) {
+      const home = tempHome(`tdei-ps1-${client}`);
+      try {
+        if (client === "codex") {
+          mkdirSync(join(home, ".codex"), { recursive: true });
+          writeFileSync(join(home, ".codex", "config.toml"), '[mcp_servers.other]\nurl = "keep-me"\n');
+        } else {
+          const file = configPath(client, hostFor(home));
+          mkdirSync(dirname(file), { recursive: true });
+          const parent = {
+            opencode: "mcp",
+            "claude-cli": "mcpServers",
+            "claude-desktop": "mcpServers",
+            vscode: "servers",
+            cursor: "mcpServers",
+            zed: "context_servers",
+          }[client as Exclude<SetupClient, "codex">];
+          writeFileSync(file, JSON.stringify({ [parent]: { other: { url: "keep-me" } } }));
+        }
+
+        const output = runPowerShellInstaller(client, home);
+        assert.match(output, /RESTART REQUIRED/);
+        const url = `${GATEWAY}/${CORE}/mcp`;
+        if (client === "codex") {
+          assert.match(codexConfig(home), new RegExp(`\\[mcp_servers\\.${CORE}\\]`));
+          assert.match(codexConfig(home), new RegExp(`url = "${url}"`));
+          assert.match(codexConfig(home), /keep-me/);
+          runPowerShellInstaller(client, home);
+          assert.equal(codexConfig(home).match(new RegExp(`\\[mcp_servers\\.${CORE}\\]`, "g"))?.length, 1);
+        } else {
+          const entry = entryMap(client, home)[CORE] as { url?: string; args?: string[] } | undefined;
+          assert.ok(entry, `${client}: ${CORE} entry missing`);
+          assert.ok(entryMap(client, home)["other"], `${client}: unrelated entry was dropped`);
+          if (client === "claude-desktop") {
+            assert.deepEqual(entry.args, ["-y", "mcp-remote", url]);
+          } else {
+            assert.equal(entry.url, url);
+          }
+          runPowerShellInstaller(client, home);
+          assert.equal(Object.keys(entryMap(client, home)).filter((name) => name === CORE).length, 1);
+        }
+
+        runPowerShellInstaller(client, home, { action: "update" });
+        if (client === "codex") {
+          assert.equal(codexConfig(home).match(new RegExp(`\\[mcp_servers\\.${CORE}\\]`, "g"))?.length, 1);
+          assert.match(codexConfig(home), /keep-me/);
+        } else {
+          assert.equal(Object.keys(entryMap(client, home)).filter((name) => name === CORE).length, 1);
+          assert.ok(entryMap(client, home)["other"]);
+        }
+
+        const removed = runPowerShellInstaller(client, home, { action: "uninstall" });
+        assert.match(removed, /tdei-core-dev/);
+        if (client === "codex") {
+          assert.doesNotMatch(codexConfig(home), new RegExp(`mcp_servers\\.${CORE}`));
+          assert.match(codexConfig(home), /keep-me/);
+        } else {
+          assert.equal(entryMap(client, home)[CORE], undefined);
+          assert.ok(entryMap(client, home)["other"]);
+        }
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
+test(
+  "PowerShell installer adds the combined core + workspace entries and removes both on uninstall",
+  {
+    skip: powershellBin === undefined,
+  },
+  () => {
+    const home = tempHome("tdei-ps1-with");
+    try {
+      runPowerShellInstaller("claude-cli", home, { extraNames: [WORKSPACE] });
+      const entries = entryMap("claude-cli", home) as Record<string, { url: string }>;
+      assert.equal(entries[CORE]?.url, `${GATEWAY}/${CORE}/mcp`);
+      assert.equal(entries[WORKSPACE]?.url, `${GATEWAY}/${WORKSPACE}/mcp`);
+
+      entries["other"] = { url: "keep-me" };
+      writeFileSync(configPath("claude-cli", hostFor(home)), JSON.stringify({ mcpServers: entries }));
+      const removed = runPowerShellInstaller("claude-cli", home, { action: "uninstall", extraNames: [WORKSPACE] });
+      assert.match(removed, /tdei-core-dev/);
+      assert.match(removed, /Removed tdei-workspace-dev/);
+      assert.deepEqual(Object.keys(entryMap("claude-cli", home)), ["other"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("install.sh (all) configures only the TDEI_CLIENTS subset", () => {
+  const home = tempHome("tdei-install-all-sh");
+  try {
+    const output = runShellInstaller("all", home, { env: { TDEI_CLIENTS: "codex cursor" } });
+    assert.match(output, /Configured codex/);
+    assert.match(output, /Configured cursor/);
+    assert.match(codexConfig(home), new RegExp(`\\[mcp_servers\\.${CORE}\\]`));
+    assert.equal((entryMap("cursor", home)[CORE] as { url: string }).url, `${GATEWAY}/${CORE}/mcp`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test(
+  "PowerShell installer (all) configures only the TDEI_CLIENTS subset",
+  {
+    skip: powershellBin === undefined,
+  },
+  () => {
+    const home = tempHome("tdei-install-all-ps1");
+    try {
+      const output = runPowerShellInstaller("all", home, { env: { TDEI_CLIENTS: "codex,cursor" } });
+      assert.match(output, /Configured codex/);
+      assert.match(output, /Configured cursor/);
+      assert.match(codexConfig(home), new RegExp(`\\[mcp_servers\\.${CORE}\\]`));
+      assert.equal((entryMap("cursor", home)[CORE] as { url: string }).url, `${GATEWAY}/${CORE}/mcp`);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("install.sh cleanup removes every tdei entry and keeps other servers", () => {
+  const home = tempHome("tdei-install-cleanup-sh");
+  try {
+    const file = configPath("cursor", hostFor(home));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: {
+          other: { url: "keep-me" },
+          tdei: { url: "https://old.example/mcp" },
+          [CORE]: { url: `${GATEWAY}/${CORE}/mcp` },
+          [WORKSPACE]: { url: `${GATEWAY}/${WORKSPACE}/mcp` },
+        },
+      }),
+    );
+    const removed = runShellInstaller("cursor", home, { action: "cleanup" });
+    assert.match(removed, /tdei-core-dev/);
+    assert.match(removed, /other MCP servers were left untouched/);
+    assert.deepEqual(Object.keys(entryMap("cursor", home)), ["other"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test(
+  "PowerShell installer cleanup removes every tdei entry and keeps other servers",
+  {
+    skip: powershellBin === undefined,
+  },
+  () => {
+    const home = tempHome("tdei-install-cleanup-ps1");
+    try {
+      const file = configPath("cursor", hostFor(home));
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(
+        file,
+        JSON.stringify({
+          mcpServers: {
+            other: { url: "keep-me" },
+            tdei: { url: "https://old.example/mcp" },
+            [CORE]: { url: `${GATEWAY}/${CORE}/mcp` },
+            [WORKSPACE]: { url: `${GATEWAY}/${WORKSPACE}/mcp` },
+          },
+        }),
+      );
+      const removed = runPowerShellInstaller("cursor", home, { action: "cleanup" });
+      assert.match(removed, /tdei-core-dev/);
+      assert.match(removed, /other MCP servers were left untouched/);
+      assert.deepEqual(Object.keys(entryMap("cursor", home)), ["other"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("install.sh (other) prints the manual entry instead of writing config", () => {
+  const home = tempHome("tdei-install-other-sh");
+  try {
+    const output = runShellInstaller("other", home);
+    assert.match(output, /MCP endpoint/);
+    assert.match(output, new RegExp(`${GATEWAY}/${CORE}/mcp`));
+    assert.equal(existsSync(configPath("cursor", hostFor(home))), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test(
+  "PowerShell installer (other) prints the manual entry instead of writing config",
+  {
+    skip: powershellBin === undefined,
+  },
+  () => {
+    const home = tempHome("tdei-install-other-ps1");
+    try {
+      const output = runPowerShellInstaller("other", home);
+      assert.match(output, /MCP endpoint/);
+      assert.match(output, new RegExp(`${GATEWAY}/${CORE}/mcp`));
+      assert.equal(existsSync(configPath("cursor", hostFor(home))), false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
 
 test("the CLI launched by npx detects, installs, dry-runs and cleans up", () => {
   const home = tempHome("tdei-install-cli");

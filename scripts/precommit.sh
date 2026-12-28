@@ -37,6 +37,17 @@ pnpm check:tool-fields
 echo "==> precommit: installer tests"
 pnpm test:installers
 
+# The generated PowerShell installers (.ps1) only execute under a real PowerShell:
+# pwsh on macOS/Linux (brew install --cask powershell), powershell 5.1 on Windows.
+# test:installers above already ran them when a binary is present; this step runs
+# just the PowerShell cases and makes the coverage explicit (loud when skipped).
+if command -v pwsh >/dev/null 2>&1 || command -v powershell >/dev/null 2>&1; then
+  echo "==> precommit: PowerShell installer tests"
+  node --import tsx --test --test-name-pattern="PowerShell" test/installers.test.ts
+else
+  echo "precommit: pwsh/powershell not found — PowerShell installer tests skipped (macOS: brew install --cask powershell)"
+fi
+
 echo "==> precommit: full test suite with coverage thresholds"
 pnpm test:coverage
 

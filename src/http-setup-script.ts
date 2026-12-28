@@ -1035,7 +1035,8 @@ $setupJs = @'
 ${CLIENT_SETUP_JS}'@
 
 $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ("tdei-mcp-setup-" + [Guid]::NewGuid().ToString("N") + ".cjs")
-Set-Content -Path $tempFile -Value $setupJs -Encoding utf8NoBOM
+# utf8NoBOM is PowerShell 7+ only (5.1 rejects it); the .NET writer is version-proof and BOM-free on both.
+[System.IO.File]::WriteAllText($tempFile, $setupJs, (New-Object System.Text.UTF8Encoding($false)))
 try {
   foreach ($C in $Selected) {
     & node $tempFile $C $McpUrl $RemoteCallbackUrl "$CallbackPort" $Action $ServerName $Profile @ExtraEntries
@@ -1159,7 +1160,8 @@ $setupJs = @'
 ${CLIENT_SETUP_JS}'@
 
 $tempFile = Join-Path ([System.IO.Path]::GetTempPath()) ("tdei-mcp-setup-" + [Guid]::NewGuid().ToString("N") + ".cjs")
-Set-Content -Path $tempFile -Value $setupJs -Encoding utf8NoBOM
+# utf8NoBOM is PowerShell 7+ only (5.1 rejects it); the .NET writer is version-proof and BOM-free on both.
+[System.IO.File]::WriteAllText($tempFile, $setupJs, (New-Object System.Text.UTF8Encoding($false)))
 try {
   & node $tempFile $Client $McpUrl $RemoteCallbackUrl "$CallbackPort" $Action $ServerName $Profile @ExtraEntries
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

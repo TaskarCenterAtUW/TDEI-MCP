@@ -55,6 +55,22 @@ jobs:
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm knip
+  powershell-installers:
+    # Authoritative execution of every generated .ps1 installer under real Windows
+    # PowerShell 5.1 (the probe in test/installers.test.ts prefers `powershell` on
+    # win32). Local macOS/Linux precommit covers the same cases under pwsh when present.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --import tsx --test --test-name-pattern="PowerShell" test/installers.test.ts
   security:
     runs-on: ubuntu-latest
     steps:

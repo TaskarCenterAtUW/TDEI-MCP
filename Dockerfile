@@ -35,7 +35,14 @@ ARG BUILD_VERSION=
 # tdei-mcp@0.1.0. Empty keeps the git fallback (pinned to GIT_SHA).
 ARG TDEI_NPX_PACKAGE=
 ENV TDEI_MCP_BUILD_SHA=$GIT_SHA TDEI_MCP_BUILD_VERSION=$BUILD_VERSION TDEI_NPX_PACKAGE=$TDEI_NPX_PACKAGE
+# /admin is switched off by default (TDEI_ADMIN_ENABLED) and its modules are excluded
+# from the published package too — keep them out of the image as well: http.ts only
+# lazy-loads them when the switch is on, so a default deployment neither carries nor
+# loads /admin code. Re-enabling /admin in this image is a build-time change (drop
+# these rm lines and set TDEI_ADMIN_ENABLED=true); with the files absent and the
+# switch on, /admin requests fail closed with a module-not-found 500.
 RUN pnpm build \
+  && rm -f dist/analytics/admin-auth.js dist/analytics/admin-auth.d.ts dist/analytics/admin-page.js dist/analytics/admin-page.d.ts dist/analytics/admin-routes.js dist/analytics/admin-routes.d.ts dist/analytics/queries.js dist/analytics/queries.d.ts dist/analytics/roles.js dist/analytics/roles.d.ts \
   && node scripts/generate-nginx-conf.mjs --file mcps.json --out nginx/nginx.conf --direct
 
 FROM node:22-bookworm-slim

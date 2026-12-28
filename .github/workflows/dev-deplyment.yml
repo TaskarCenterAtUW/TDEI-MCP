@@ -65,11 +65,27 @@ jobs:
               exit 1
               ;;
           esac
-      - uses: docker/login-action@v3
+      - uses: azure/login@v2
         with:
-          registry: ${{ secrets.REGISTRY_DOMAIN }}
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
+          creds: ${{ secrets.TDEI_CORE_AZURE_CREDS }}
+      # Log in with the registry's CURRENT admin password, fetched through the
+      # deploy service principal, instead of the static REGISTRY_PASSWORD
+      # secret: that secret silently goes stale when the ACR admin password is
+      # renewed (deploys worked through 2026-12-09, then failed UNAUTHORIZED).
+      # The admin username is the registry name (first label of the domain).
+      - name: Log in to ACR
+        env:
+          REGISTRY_DOMAIN: ${{ secrets.REGISTRY_DOMAIN }}
+          RESOURCE_GROUP: GaussianRG
+        run: |
+          registry_name="${REGISTRY_DOMAIN%%.*}"
+          registry_password="$(az acr credential show --name "$registry_name" --resource-group "$RESOURCE_GROUP" --query 'passwords[0].value' --output tsv)"
+          if [[ -z "$registry_password" ]]; then
+            echo "::error::Could not read the current ACR admin password. The deploy service principal needs Microsoft.ContainerRegistry/registries/listCredentials/action on the registry (or renew REGISTRY_PASSWORD from 'az acr credential show')."
+            exit 1
+          fi
+          echo "::add-mask::$registry_password"
+          printf '%s' "$registry_password" | docker login "$REGISTRY_DOMAIN" --username "$registry_name" --password-stdin
       # vars.TDEI_NPX_PACKAGE stays empty until the CLI is published on npm.
       # Set that repository variable to tdei-mcp@<version> to switch every
       # install page/message from the git fallback to the npm spec.
@@ -117,6 +133,14 @@ jobs:
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           DB_NAME: ${{ secrets.DB_NAME }}
+          # Kill switch for usage analytics (recorder + compaction + /admin): anything but
+          # "true" keeps analytics off on the app even though DB_* env vars may still be set
+          # from earlier revisions. Set the TDEI_ANALYTICS_ENABLED repository variable to
+          # true (with DB_* secrets present) to re-enable.
+          TDEI_ANALYTICS_ENABLED: ${{ vars.TDEI_ANALYTICS_ENABLED || 'false' }}
+          # /admin UI kill switch: anything but "true" means the route is not served at all
+          # (404), independent of the analytics DB switch above. Logging/OTEL is not gated.
+          TDEI_ADMIN_ENABLED: ${{ vars.TDEI_ADMIN_ENABLED || 'false' }}
           # Managed Postgres (Azure) enforces encrypted connections; the app only
           # uses SSL when this is set. Local Postgres stays unencrypted by default.
           TDEI_ANALYTICS_DB_SSL: ${{ vars.TDEI_ANALYTICS_DB_SSL || 'true' }}
@@ -142,12 +166,14 @@ jobs:
 
           # No TDEI_OAUTH_SECRET is set: the server uses a random per-process
           # secret for sign-in codes and cookies (single replica, so this is fine).
-          env_vars=()
-          if [[ -n "$DB_HOST" && -n "$DB_USER" && -n "$DB_PASSWORD" && -n "$DB_NAME" ]]; then
+          # Always carry the explicit switch value on the app; DB_* are only (re)set
+          # when analytics is enabled, and the app ignores them while it is off.
+          env_vars=("TDEI_ANALYTICS_ENABLED=${TDEI_ANALYTICS_ENABLED}" "TDEI_ADMIN_ENABLED=${TDEI_ADMIN_ENABLED}")
+          if [[ "$TDEI_ANALYTICS_ENABLED" == "true" && -n "$DB_HOST" && -n "$DB_USER" && -n "$DB_PASSWORD" && -n "$DB_NAME" ]]; then
             env_vars+=("DB_HOST=${DB_HOST}" "DB_USER=${DB_USER}" "DB_PASSWORD=${DB_PASSWORD}" "DB_NAME=${DB_NAME}")
             if [[ -n "$DB_PORT" ]]; then env_vars+=("DB_PORT=${DB_PORT}"); fi
           else
-            echo "DB_* secrets are not all set: usage analytics stays off." >&2
+            echo "Usage analytics off (TDEI_ANALYTICS_ENABLED != true or DB_* secrets incomplete)." >&2
           fi
           if [[ -n "$TDEI_ANALYTICS_DB_SSL" ]]; then env_vars+=("TDEI_ANALYTICS_DB_SSL=${TDEI_ANALYTICS_DB_SSL}"); fi
 
