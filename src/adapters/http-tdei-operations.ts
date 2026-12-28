@@ -1,3 +1,4 @@
+import { loggedFetch } from "../mcp/tool-call-log.js";
 import { TdeiHttpError } from "./tdei-http-error.js";
 import { DirectMultipartTdeiMutations } from "./direct-multipart-tdei-mutations.js";
 import { parseTdeiGetResponse } from "./tdei-get-response.js";
@@ -464,7 +465,7 @@ export class HttpTdeiOperations implements TdeiOperations {
     const accessToken = await this.resolveAccessToken(context);
     const url = new URL(path, this.baseUrl);
     if (params) url.search = params.toString();
-    const response = await this.fetchImpl(url, {
+    const response = await loggedFetch(this.fetchImpl, url, {
       method,
       headers: {
         ...(options.accept ? { Accept: options.accept } : {}),

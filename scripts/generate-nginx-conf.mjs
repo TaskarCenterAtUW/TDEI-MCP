@@ -76,6 +76,14 @@ try {
   process.exit(1);
 }
 
+let logApi;
+try {
+  logApi = await import("../dist/log-api.js");
+} catch {
+  console.error("[nginx] dist/log-api.js not found — run `pnpm build` first.");
+  process.exit(1);
+}
+
 const filePath = resolve(process.cwd(), file);
 const parsed = multiConfig.loadMultiMcpFile(filePath);
 const servers = multiConfig.resolveMultiMcp(parsed);
@@ -206,6 +214,34 @@ const callbackLocation = `    # SSO browser return. Keycloak redirects to the lo
         proxy_pass http://tdei_sso_callback/auth/callback;
     }`;
 
+// Key-protected gateway logs (src/log-api.ts). Nothing listens unless
+// TDEI_LOG_API_KEY is set, so a refused connection is reported as 404.
+const logTarget = `${upstreamHost}:${logApi.LOG_API_PORT}`;
+const logLocation = `    # Gateway logs, served by the multi-serve parent; needs X-API-Key.
+    location = /logs {
+${
+  direct
+    ? `        proxy_pass http://${logTarget};`
+    : `        set $tdei_upstream_logs ${logTarget};
+        proxy_pass http://$tdei_upstream_logs;`
+}
+        error_page 502 =404 @logs_off;
+    }
+    location @logs_off {
+        return 404;
+    }`;
+
+// Copy nginx errors (gateway 502/504s) into the log API. Only with the key set
+// at generation time: with nothing listening, nginx would report send failures.
+// error_log here replaces the inherited one, so the normal log is restated.
+const nginxLogCapture =
+  direct && logApi.logApiKey()
+    ? `    error_log ${standalone ? "logs/error.log" : "/var/log/nginx/error.log"};
+    error_log syslog:server=127.0.0.1:${logApi.NGINX_SYSLOG_PORT},nohostname error;
+
+`
+    : "";
+
 const resolverBlock = direct
   ? ""
   : `    # Docker embedded DNS — required because proxy_pass targets are
@@ -238,7 +274,7 @@ server {
 
     root ${rootDir};
 
-${resolverBlock}    client_max_body_size 25m;
+${nginxLogCapture}${resolverBlock}    client_max_body_size 25m;
 
     # MCP Streamable HTTP needs streaming + long-lived GET (SSE).
     proxy_http_version 1.1;
@@ -265,6 +301,8 @@ ${locations}
 ${direct ? bareAdminDirect : bareAdminVariable}
 
 ${callbackLocation}
+
+${logLocation}
 
     # Gateway landing page (generated ${htmlOut}).
     location = / {

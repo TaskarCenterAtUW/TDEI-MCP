@@ -6,6 +6,15 @@ import { fileURLToPath } from "node:url";
 
 import { superviseChildren } from "./child-supervisor.js";
 import {
+  captureConsole,
+  createLogApiServer,
+  createLogStore,
+  createNginxLogReceiver,
+  LOG_API_PORT,
+  logApiKey,
+  NGINX_SYSLOG_PORT,
+} from "./log-api.js";
+import {
   loadMultiMcpFile,
   resolveMultiMcp,
   resolveMultiMcpFilePath,
@@ -47,6 +56,25 @@ function childNodeArgs(): string[] {
     throw new Error(`TDEI_CHILD_MAX_OLD_SPACE_MB must be a non-negative integer, got "${raw}"`);
   }
   return mb === 0 ? [] : [`--max-old-space-size=${mb}`];
+}
+
+/** Starts the key-protected log API when TDEI_LOG_API_KEY is set. Never fatal. */
+function startLogApi(host: string): () => void {
+  const key = logApiKey();
+  if (!key) return () => {};
+  const store = createLogStore();
+  const stopCapture = captureConsole(store);
+  const server = createLogApiServer(store, key);
+  server.on("error", (error) => console.error(`[log-api] not serving: ${error.message}`));
+  server.listen(LOG_API_PORT, host);
+  const nginxLogs = createNginxLogReceiver(store);
+  nginxLogs.on("error", (error) => console.error(`[log-api] nginx logs not captured: ${error.message}`));
+  nginxLogs.bind(NGINX_SYSLOG_PORT, "127.0.0.1");
+  return () => {
+    server.close();
+    nginxLogs.close();
+    stopCapture();
+  };
 }
 
 function startChild(server: ResolvedMultiMcpServer, extraEnv: NodeJS.ProcessEnv): ChildProcess {
@@ -97,6 +125,9 @@ export async function serveMulti(): Promise<{ servers: ResolvedMultiMcpServer[];
     ...(basePortRaw !== undefined ? { basePort: Number(basePortRaw) } : {}),
   });
 
+  // Started before the children so their first lines are captured.
+  const stopLogApi = startLogApi(servers[0]?.host ?? "127.0.0.1");
+
   // Shared TDEI_* env (CORS, geocoder, TLS) is inherited; per-server
   // API/spec/port/path/callback are pinned per child above so the
   // singleton getConfig() in each child stays isolated.
@@ -114,6 +145,7 @@ export async function serveMulti(): Promise<{ servers: ResolvedMultiMcpServer[];
   const close = async (): Promise<void> => {
     if (closing) return;
     closing = true;
+    stopLogApi();
     await Promise.all(
       [...children.values()].map(
         (child) =>
