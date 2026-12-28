@@ -154,6 +154,8 @@ jobs:
           # rejected. Override per environment with repository/environment vars.
           APP_CPU: ${{ vars.TDEI_APP_CPU || '0.5' }}
           APP_MEMORY: ${{ vars.TDEI_APP_MEMORY || '1Gi' }}
+          # V8 heap cap (MB) for each of the gateway's child servers (src/multi-serve.ts).
+          CHILD_MAX_OLD_SPACE_MB: ${{ vars.TDEI_CHILD_MAX_OLD_SPACE_MB || '384' }}
         run: |
           : "${CONTAINER_APP_NAME:?CONTAINER_APP_NAME secret is not configured}"
           : "${REGISTRY_DOMAIN:?REGISTRY_DOMAIN secret is not configured}"
@@ -169,6 +171,7 @@ jobs:
           # Always carry the explicit switch value on the app; DB_* are only (re)set
           # when analytics is enabled, and the app ignores them while it is off.
           env_vars=("TDEI_ANALYTICS_ENABLED=${TDEI_ANALYTICS_ENABLED}" "TDEI_ADMIN_ENABLED=${TDEI_ADMIN_ENABLED}")
+          env_vars+=("TDEI_CHILD_MAX_OLD_SPACE_MB=${CHILD_MAX_OLD_SPACE_MB}")
           if [[ "$TDEI_ANALYTICS_ENABLED" == "true" && -n "$DB_HOST" && -n "$DB_USER" && -n "$DB_PASSWORD" && -n "$DB_NAME" ]]; then
             env_vars+=("DB_HOST=${DB_HOST}" "DB_USER=${DB_USER}" "DB_PASSWORD=${DB_PASSWORD}" "DB_NAME=${DB_NAME}")
             if [[ -n "$DB_PORT" ]]; then env_vars+=("DB_PORT=${DB_PORT}"); fi
