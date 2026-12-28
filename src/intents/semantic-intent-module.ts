@@ -514,32 +514,105 @@ function toTcatCandidate(dataset: Record<string, unknown>): TcatCandidate {
 }
 
 /**
- * Keep the newest version of each dataset name. The key includes the service
+ * Collect scanned datasets page by page. With latestPerName, only the newest
+ * version of each name is retained, so superseded records can be freed as the
+ * scan runs instead of piling up until it ends. The key includes the service
  * when no service filter was used, because identical names in two services
  * are different datasets and must not collapse into one row.
  */
-function selectLatestPerName(
-  datasets: Array<Record<string, unknown>>,
-  serviceFilter: string | undefined,
-): { selected: TcatCandidate[]; versionsSuperseded: number; uniqueNames: number } {
+function createDatasetCollector(options: {
+  latestPerName: boolean;
+  serviceFilter: string | undefined;
+  /** Drops records uploaded before this time, before any version comparison. */
+  cutoffMs?: number;
+  /** Reduces a record to the fields the caller reads, before it is retained. */
+  trim?: (dataset: Record<string, unknown>) => Record<string, unknown>;
+}) {
+  const { latestPerName, serviceFilter, cutoffMs, trim } = options;
   const byKey = new Map<string, TcatCandidate>();
   const counts = new Map<string, number>();
-  for (const dataset of datasets) {
-    const candidate = toTcatCandidate(dataset);
-    const groupKey = serviceFilter ?? firstText(dataset, ["tdei_service_id"]) ?? readDatasetServiceName(dataset) ?? "";
+  const names = new Set<string>();
+  const all: TcatCandidate[] = [];
+  let matched = 0;
+  const add = (raw: Record<string, unknown>): void => {
+    if (cutoffMs !== undefined) {
+      const uploaded = uploadedTimestampMs(raw);
+      if (uploaded === undefined || uploaded < cutoffMs) return;
+    }
+    matched += 1;
+    const candidate = toTcatCandidate(trim ? trim(raw) : raw);
+    names.add(candidate.name);
+    const groupKey = serviceFilter ?? firstText(raw, ["tdei_service_id"]) ?? readDatasetServiceName(raw) ?? "";
     const key = `${groupKey}\u0000${candidate.name}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
+    if (!latestPerName) {
+      all.push(candidate);
+      return;
+    }
     const previous = byKey.get(key);
     if (!previous || compareTcatCandidates(candidate, previous) > 0) byKey.set(key, candidate);
-  }
-  const selected = [...byKey.entries()].map(([key, candidate]) => ({
-    ...candidate,
-    versionsAvailable: counts.get(key) ?? 1,
-  }));
+  };
+  const finish = () => ({
+    selected: latestPerName
+      ? [...byKey.entries()].map(([key, candidate]) => ({ ...candidate, versionsAvailable: counts.get(key) ?? 1 }))
+      : all,
+    matched,
+    versionsSuperseded: latestPerName ? matched - byKey.size : 0,
+    uniqueNames: names.size,
+  });
+  return { add, finish };
+}
+
+/** Custom-metadata keys a QA/QC report row is built from. */
+const TCAT_CUSTOM_METADATA_KEYS = [
+  "pipeline_version",
+  "pipeline version",
+  "tract_no",
+  "tract_nos",
+  "area",
+  "county",
+  "release_notes",
+  "tcat_qa_qc_report_version",
+  "map_source",
+  "tcat_quality_report_url_pdf",
+  "tcat_quality_report_url_html",
+  "tcat_quality_report_code",
+  "imagery_used",
+] as const;
+
+function pickDefined(source: Record<string, unknown> | undefined, keys: readonly string[]): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const key of keys) if (source?.[key] !== undefined) picked[key] = source[key];
+  return picked;
+}
+
+/** A dataset record reduced to what the QA/QC report inventory reads (drops geometry and other bulk). */
+function trimForTcatReport(dataset: Record<string, unknown>, keepCustomMetadata: boolean): Record<string, unknown> {
+  const custom = readDatasetCustomMetadata(dataset);
   return {
-    selected,
-    versionsSuperseded: datasets.length - selected.length,
-    uniqueNames: new Set(selected.map((candidate) => candidate.name)).size,
+    ...pickDefined(dataset, [
+      "tdei_dataset_id",
+      "tdeiDatasetId",
+      "id",
+      "name",
+      "dataset_name",
+      "version",
+      "status",
+      "service",
+      "service_name",
+      "tdei_service_id",
+      "uploaded_timestamp",
+      "uploaded_on",
+      "created_at",
+    ]),
+    metadata: {
+      dataset_detail: {
+        ...pickDefined(readDatasetDetail(dataset), ["name", "version"]),
+        ...(custom
+          ? { custom_metadata: keepCustomMetadata ? custom : pickDefined(custom, TCAT_CUSTOM_METADATA_KEYS) }
+          : {}),
+      },
+    },
   };
 }
 
@@ -769,37 +842,52 @@ export class SemanticIntentModule {
         status: input.status ?? "All",
       };
       // Follow-up questions reuse the scan instead of re-reading dozens of pages.
-      // The key covers the full server-side query so different filter sets never share a scan.
-      const scanKey = `findDatasetsScan:${JSON.stringify(baseQuery)}`;
-      const scan = await this.cached(scanKey, DATASET_SCAN_CACHE_TTL_MS, context, () =>
+      // The key covers the full query and the upload-date filter, so a scan that
+      // stopped early or kept only latest versions is never reused for another.
+      const scanKey = `findDatasetsScan:${JSON.stringify([
+        baseQuery,
+        latestPerName,
+        input.uploadedAfter ?? null,
+        input.uploadedWithinDays ?? null,
+      ])}`;
+      const { scan, latest } = await this.cached(scanKey, DATASET_SCAN_CACHE_TTL_MS, context, async () => {
+        const collector = createDatasetCollector({
+          latestPerName,
+          serviceFilter: base.serviceId,
+          ...(cutoffMs === undefined ? {} : { cutoffMs }),
+        });
         // The API has no uploaded_after parameter, so date filtering stays
         // client-side — but the cutoff is passed down so paging can stop as
         // soon as pages are older than it (results sort newest-first).
-        this.scanDatasetPages(baseQuery, context, cutoffMs === undefined ? {} : { cutoffMs }),
-      );
-      const filtered = applyCutoff(scan.datasets);
-      const latest = selectLatestPerName(filtered, base.serviceId);
-      const rows = latestPerName ? latest.selected : filtered.map(toTcatCandidate);
+        const scanned = await this.scanDatasetPages(
+          baseQuery,
+          context,
+          collector.add,
+          cutoffMs === undefined ? {} : { cutoffMs },
+        );
+        return { scan: scanned, latest: collector.finish() };
+      });
+      const rows = [...latest.selected];
       // Newest upload first across every page scanned (the API only sorts within a page).
       rows.sort((a, b) => (a.uploadedMs !== b.uploadedMs ? b.uploadedMs - a.uploadedMs : a.name.localeCompare(b.name)));
       const shown = rows.slice(0, pageSize);
       const scannedNote = scan.stoppedEarly
-        ? `Scanned ${scan.pagesRead} page(s) (${scan.datasets.length} dataset record(s)) and stopped early: older pages predate the upload-date filter, so they cannot match.`
-        : `Scanned every page: ${scan.pagesRead} page(s), ${scan.datasets.length} dataset record(s)`;
+        ? `Scanned ${scan.pagesRead} page(s) (${scan.recordCount} dataset record(s)) and stopped early: older pages predate the upload-date filter, so they cannot match.`
+        : `Scanned every page: ${scan.pagesRead} page(s), ${scan.recordCount} dataset record(s)`;
       const note = scan.truncated
-        ? `Scanned ${scan.pagesRead} page(s) (${scan.datasets.length} dataset records) and stopped at the ${DATASET_SCAN_MAX_PAGES}-page cap; some datasets were not read. Narrow with serviceId or uploadedWithinDays.`
+        ? `Scanned ${scan.pagesRead} page(s) (${scan.recordCount} dataset records) and stopped at the ${DATASET_SCAN_MAX_PAGES}-page cap; some datasets were not read. Narrow with serviceId or uploadedWithinDays.`
         : latestPerName
           ? `${scannedNote}; kept the latest version of each of ${latest.uniqueNames} dataset name(s) (${latest.versionsSuperseded} older version record(s) hidden).`
-          : `${scannedNote}; ${filtered.length} dataset record(s) after the upload-date filter.`;
+          : `${scannedNote}; ${latest.matched} dataset record(s) after the upload-date filter.`;
       return result(
         shown,
         matchedBy,
         evidence,
         {
           pagesRead: scan.pagesRead,
-          datasetsScanned: scan.datasets.length,
+          datasetsScanned: scan.recordCount,
           uniqueDatasetNames: latest.uniqueNames,
-          versionsSuperseded: latestPerName ? latest.versionsSuperseded : 0,
+          versionsSuperseded: latest.versionsSuperseded,
           truncated: scan.truncated,
           stoppedEarly: scan.stoppedEarly,
           note:
@@ -1624,14 +1712,15 @@ export class SemanticIntentModule {
   private async scanDatasetPages(
     base: Pick<DatasetSearch, "dataType" | "status" | "projectGroupId" | "serviceId">,
     context: RequestContext,
+    onDataset: (dataset: Record<string, unknown>) => void,
     options: { cutoffMs?: number } = {},
   ): Promise<{
-    datasets: Array<Record<string, unknown>>;
+    recordCount: number;
     pagesRead: number;
     truncated: boolean;
     stoppedEarly: boolean;
   }> {
-    const datasets: Array<Record<string, unknown>> = [];
+    let recordCount = 0;
     let pagesRead = 0;
     let truncated = false;
     let stoppedEarly = false;
@@ -1660,7 +1749,8 @@ export class SemanticIntentModule {
       let lastBatch: Array<Record<string, unknown>> = [];
       for (const batch of batches) {
         pagesRead += 1;
-        for (const dataset of batch) datasets.push(dataset);
+        for (const dataset of batch) onDataset(dataset);
+        recordCount += batch.length;
         lastBatch = batch;
         if (batch.length < DATASET_SCAN_PAGE_SIZE) {
           reachedEnd = true;
@@ -1685,7 +1775,7 @@ export class SemanticIntentModule {
         break;
       }
     }
-    return { datasets, pagesRead, truncated, stoppedEarly };
+    return { recordCount, pagesRead, truncated, stoppedEarly };
   }
 
   /**
@@ -1724,23 +1814,42 @@ export class SemanticIntentModule {
     const latestPerName = input.latestPerName !== false;
     const serviceId = input.serviceId?.trim() || undefined;
 
-    const scanKey = `tcatQaReports:${projectGroupId}:${serviceId ?? "*"}:${dataType}:${status}`;
+    const keepCustomMetadata = input.includeCustomMetadata === true;
     // Like findDatasets, the API has no uploaded_after: filter client-side but
     // stop paging early once pages predate the cutoff.
     const cutoffMs = resolveCutoffMs(input.uploadedAfter, input.uploadedWithinDays);
-    const loadScan = () =>
-      this.scanDatasetPages(
+    const scanKey = `tcatQaReports:${JSON.stringify([
+      projectGroupId,
+      serviceId ?? null,
+      dataType,
+      status,
+      latestPerName,
+      keepCustomMetadata,
+      input.uploadedAfter ?? null,
+      input.uploadedWithinDays ?? null,
+    ])}`;
+    // Only trimmed records are retained and cached: full records carry dataset
+    // geometry and other metadata that can exhaust the server's heap.
+    const loadScan = async () => {
+      const collector = createDatasetCollector({
+        latestPerName,
+        serviceFilter: serviceId,
+        trim: (dataset) => trimForTcatReport(dataset, keepCustomMetadata),
+      });
+      const scanned = await this.scanDatasetPages(
         { projectGroupId, ...(serviceId ? { serviceId } : {}), dataType, status },
         context,
+        collector.add,
         cutoffMs === undefined ? {} : { cutoffMs },
       );
-    const scan = input.refresh
+      return { scan: scanned, latest: collector.finish() };
+    };
+    const { scan, latest } = input.refresh
       ? await loadScan()
       : await this.cached(scanKey, DATASET_SCAN_CACHE_TTL_MS, context, loadScan);
 
-    const latest = selectLatestPerName(scan.datasets, serviceId);
-    const selected = latestPerName ? latest.selected : scan.datasets.map(toTcatCandidate);
-    const versionsSuperseded = latestPerName ? latest.versionsSuperseded : 0;
+    const selected = latest.selected;
+    const versionsSuperseded = latest.versionsSuperseded;
 
     const toRow = (candidate: TcatCandidate): TcatQaReportRow => {
       const custom = readDatasetCustomMetadata(candidate.dataset);
@@ -1805,10 +1914,10 @@ export class SemanticIntentModule {
     const shown = rows.slice(0, limit);
     const mayHaveMore = rows.length > shown.length;
     const scanNote = scan.truncated
-      ? `Scanned ${scan.pagesRead} page(s) (${scan.datasets.length} dataset records) and stopped at the ${DATASET_SCAN_MAX_PAGES}-page cap; some datasets were not read. Narrow with serviceId or uploadedWithinDays.`
+      ? `Scanned ${scan.pagesRead} page(s) (${scan.recordCount} dataset records) and stopped at the ${DATASET_SCAN_MAX_PAGES}-page cap; some datasets were not read. Narrow with serviceId or uploadedWithinDays.`
       : scan.stoppedEarly
-        ? `Scanned ${scan.pagesRead} page(s) (${scan.datasets.length} dataset record(s)) and stopped early: older pages predate the upload-date filter, so they cannot match.`
-        : `Scanned every page: ${scan.pagesRead} page(s), ${scan.datasets.length} dataset record(s).`;
+        ? `Scanned ${scan.pagesRead} page(s) (${scan.recordCount} dataset record(s)) and stopped early: older pages predate the upload-date filter, so they cannot match.`
+        : `Scanned every page: ${scan.pagesRead} page(s), ${scan.recordCount} dataset record(s).`;
 
     return {
       status: "complete",
@@ -1817,7 +1926,7 @@ export class SemanticIntentModule {
         ...(resolved.name ? { projectGroupName: resolved.name } : {}),
         scan: {
           pagesRead: scan.pagesRead,
-          datasetsScanned: scan.datasets.length,
+          datasetsScanned: scan.recordCount,
           uniqueDatasetNames,
           truncated: scan.truncated,
           note: scanNote,
