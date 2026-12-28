@@ -587,6 +587,64 @@ function pickDefined(source: Record<string, unknown> | undefined, keys: readonly
   return picked;
 }
 
+/** Keep a nested project-group or service object only as the name/id fields listings read. */
+function slimNamedRef(value: unknown, keys: readonly string[]): unknown {
+  if (typeof value === "string" || typeof value === "number") return value;
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const slim = pickDefined(record, keys);
+  return Object.keys(slim).length > 0 ? slim : undefined;
+}
+
+const DATASET_LISTING_KEYS = [
+  "tdei_dataset_id",
+  "tdeiDatasetId",
+  "id",
+  "name",
+  "dataset_name",
+  "version",
+  "status",
+  "data_type",
+  "dataType",
+  "service_name",
+  "tdei_service_id",
+  "service_id",
+  "project_group_name",
+  "tdei_project_group_name",
+  "projectGroup",
+  "projectGroupName",
+  "tdei_project_group_id",
+  "project_group_id",
+  "uploaded_timestamp",
+  "uploaded_on",
+  "created_at",
+  "dataset_viewer_allowed",
+] as const;
+
+/**
+ * A dataset record reduced to what a project-group/service listing reads:
+ * table columns, version selection, upload-date filters, and follow-up ids.
+ * Drops geometry and the rest of metadata so a large scan cannot exhaust the
+ * gateway child's heap. Exact id lookups still return the full record.
+ */
+function trimForDatasetListing(dataset: Record<string, unknown>): Record<string, unknown> {
+  const projectGroup = slimNamedRef(dataset.project_group, [
+    "name",
+    "project_group_name",
+    "tdei_project_group_id",
+    "id",
+    "dataset_viewer_allowed",
+  ]);
+  const service = slimNamedRef(dataset.service, ["name", "service_name", "tdei_service_id", "service_id", "id"]);
+  const detail = readDatasetDetail(dataset);
+  return {
+    ...pickDefined(dataset, DATASET_LISTING_KEYS),
+    ...(projectGroup !== undefined ? { project_group: projectGroup } : {}),
+    ...(service !== undefined ? { service } : {}),
+    ...(detail ? { metadata: { dataset_detail: pickDefined(detail, ["name", "version"]) } } : {}),
+  };
+}
+
 /** A dataset record reduced to what the QA/QC report inventory reads (drops geometry and other bulk). */
 function trimForTcatReport(dataset: Record<string, unknown>, keepCustomMetadata: boolean): Record<string, unknown> {
   const custom = readDatasetCustomMetadata(dataset);
@@ -855,6 +913,7 @@ export class SemanticIntentModule {
         const collector = createDatasetCollector({
           latestPerName,
           serviceFilter: base.serviceId,
+          trim: trimForDatasetListing,
           ...(cutoffMs === undefined ? {} : { cutoffMs }),
         });
         // The API has no uploaded_after parameter, so date filtering stays

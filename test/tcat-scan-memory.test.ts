@@ -71,3 +71,50 @@ test("tcat QA/QC inventory returns all custom metadata when asked for it", async
   if (result.status !== "complete") return;
   assert.equal(result.data.rows[0]?.customMetadata?.unused, "kept only on request");
 });
+
+test("project-group dataset listing keeps only the latest, trimmed records while scanning a large group", async () => {
+  const result = await harness().findDatasets({ projectGroupId: "g1", limit: 5 }, { accessToken: "token" });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  assert.equal(result.data.scan?.datasetsScanned, TOTAL);
+  assert.equal(result.data.scan?.uniqueDatasetNames, TOTAL / VERSIONS);
+  assert.equal(result.data.matches.length, 5);
+  const first = result.data.matches[0]?.dataset as Row | undefined;
+  assert.equal(first?.tdei_dataset_id, "id-3");
+  assert.equal(
+    (first?.metadata as { dataset_detail?: { version?: string } } | undefined)?.dataset_detail?.version,
+    "1.3",
+  );
+  assert.equal((first?.metadata as { dataset_area?: unknown } | undefined)?.dataset_area, undefined);
+  assert.match(result.data.table, /Dataset_0/);
+  assert.match(result.data.table, /id-3/);
+});
+
+test("exact dataset-id lookup still returns the full dataset record", async () => {
+  const bulky = record(0);
+  const module = new SemanticIntentModule({
+    operations: {
+      async searchDatasets() {
+        return [bulky];
+      },
+      async listServices() {
+        return [];
+      },
+      async listProjectGroups() {
+        return [];
+      },
+      async listJobs() {
+        return [];
+      },
+    },
+    places: { forwardGeocode: async () => [] },
+  });
+  const result = await module.getDatasetDetails({ tdeiDatasetId: "id-0" }, { accessToken: "token" });
+  assert.equal(result.status, "complete");
+  if (result.status !== "complete") return;
+  const dataset = result.data.matches[0]?.dataset as Row | undefined;
+  assert.equal(
+    (dataset?.metadata as { dataset_area?: { note?: string } } | undefined)?.dataset_area?.note?.length,
+    40_000,
+  );
+});
