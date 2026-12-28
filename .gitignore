@@ -27,3 +27,7 @@ Thumbs.db
 .idea/
 /tests/acceptance/reports
 naresh's scripts/wsp_check_qa_qc_reports.ipynb
+
+# Local data exports
+*.csv
+*.csv

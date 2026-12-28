@@ -221,7 +221,7 @@ test("tcat QA/QC inventory forwards the service filter and dataset paging", asyn
     [1],
   );
   for (const call of calls) {
-    assert.equal(call.pageSize, 50);
+    assert.equal(call.pageSize, 10);
     assert.equal(call.serviceId, "svc-1");
     assert.equal(call.projectGroupId, "g1");
   }

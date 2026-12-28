@@ -116,7 +116,7 @@ test("service filter scans every page and searches without needing a place", asy
   assert.equal(result.data.scan?.pagesRead, 1);
   assert.equal(harness.searches[0]?.serviceId, "service-1");
   assert.equal(harness.searches[0]?.page, 1);
-  assert.equal(harness.searches[0]?.pageSize, 50);
+  assert.equal(harness.searches[0]?.pageSize, 10);
   // Pages are read one at a time; the short first page ends the scan.
   assert.equal(harness.searches.length, 1);
   assert.deepEqual(harness.geocodes, []);
@@ -247,7 +247,7 @@ test("a project-group filter scans every page without requiring a place", async 
   assert.equal(result.data.matches[0]?.matchedBy, "project_group");
   assert.equal(result.data.scan?.pagesRead, 1);
   assert.equal(harness.searches[0]?.projectGroupId, "group-1");
-  assert.equal(harness.searches[0]?.pageSize, 50);
+  assert.equal(harness.searches[0]?.pageSize, 10);
 });
 
 test("service listing returns normalized filters and results", async () => {

@@ -479,9 +479,9 @@ const JOBS_SCAN_MAX_PAGES = 20;
 const FEEDBACK_SCAN_MAX_PAGES = 10;
 
 /** Dataset API page size used by the QA/QC report inventory scan. */
-const DATASET_SCAN_PAGE_SIZE = 50;
-/** Safety stop for a runaway project group (200 pages * 50 = 10,000 datasets). */
-const DATASET_SCAN_MAX_PAGES = 200;
+const DATASET_SCAN_PAGE_SIZE = 10;
+/** Safety stop for a runaway project group (1,000 pages * 10 = 10,000 datasets). */
+const DATASET_SCAN_MAX_PAGES = 1000;
 /** Follow-up questions reuse the scan instead of re-reading dozens of pages. */
 const DATASET_SCAN_CACHE_TTL_MS = 60_000;
 
