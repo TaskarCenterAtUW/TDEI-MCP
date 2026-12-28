@@ -4,6 +4,7 @@ import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { superviseChildren } from "./child-supervisor.js";
 import {
   loadMultiMcpFile,
   resolveMultiMcp,
@@ -141,13 +142,12 @@ export async function serveMulti(): Promise<{ servers: ResolvedMultiMcpServer[];
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
 
-  for (const [name, child] of children) {
-    child.once("exit", (code, signal) => {
-      if (closing) return;
-      console.error(`[multi-mcp] ${name} exited (code=${code} signal=${signal}) — shutting down remaining servers`);
-      void close().then(() => process.exit(code ?? 1));
-    });
-  }
+  const byName = new Map(servers.map((server) => [server.name, server]));
+  superviseChildren(children, {
+    restart: (name) => startChild(byName.get(name)!, {}),
+    isClosing: () => closing,
+    onGiveUp: (_name, code) => void close().then(() => process.exit(code || 1)),
+  });
 
   return { servers, close };
 }

@@ -73,6 +73,7 @@ import type {
   TcatQaReportsData,
   TcatQaReportsInput,
 } from "./types.js";
+import { log } from "../mcp/log.js";
 
 export type { TdeiOperations } from "./operations.js";
 export type { PlaceResolver } from "./place-resolver.js";
@@ -477,8 +478,6 @@ const FEEDBACK_SCAN_MAX_PAGES = 10;
 
 /** Dataset API page size used by the QA/QC report inventory scan. */
 const DATASET_SCAN_PAGE_SIZE = 50;
-/** Pages fetched in parallel per window (same bound as the jobs fan-out). */
-const DATASET_SCAN_CONCURRENCY = 5;
 /** Safety stop for a runaway project group (200 pages * 50 = 10,000 datasets). */
 const DATASET_SCAN_MAX_PAGES = 200;
 /** Follow-up questions reuse the scan instead of re-reading dozens of pages. */
@@ -1700,9 +1699,10 @@ export class SemanticIntentModule {
 
   /**
    * Read every dataset record of a query (project group, optionally one
-   * service) in page windows, stopping at the first short page. Bounded
-   * concurrency keeps a ~2,400-record service near 10s instead of ~40s, and
-   * the cap reports truncation instead of scanning forever.
+   * service) one page at a time, stopping at the first short page. Pages are
+   * not fetched in parallel: full records are large and every page in flight
+   * is parsed in memory before it is trimmed, which can exhaust a hosted
+   * child's heap. The page cap reports truncation instead of scanning forever.
    *
    * When `cutoffMs` is set, paging additionally stops early: results sort
    * newest-first (uploaded_timestamp desc), so once the last page read holds
@@ -1725,55 +1725,37 @@ export class SemanticIntentModule {
     let truncated = false;
     let stoppedEarly = false;
     const { cutoffMs } = options;
-    for (let windowStart = 1; ; windowStart += DATASET_SCAN_CONCURRENCY) {
-      if (windowStart > DATASET_SCAN_MAX_PAGES) {
-        truncated = true;
-        break;
-      }
-      const lastPage = Math.min(windowStart + DATASET_SCAN_CONCURRENCY - 1, DATASET_SCAN_MAX_PAGES);
-      const pageNumbers = Array.from({ length: lastPage - windowStart + 1 }, (_, index) => windowStart + index);
-      // oxlint-disable-next-line no-await-in-loop -- pages are read in windows so the scan can stop as soon as a short page arrives
-      const batches = await mapWithConcurrency(pageNumbers, DATASET_SCAN_CONCURRENCY, (page) =>
-        this.dependencies.operations.searchDatasets(
-          {
-            ...base,
-            sortField: "uploaded_timestamp",
-            sortOrder: "desc",
-            page,
-            pageSize: DATASET_SCAN_PAGE_SIZE,
-          },
-          context,
-        ),
+    for (let page = 1; page <= DATASET_SCAN_MAX_PAGES; page += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- one page in memory at a time
+      const batch = await this.dependencies.operations.searchDatasets(
+        {
+          ...base,
+          sortField: "uploaded_timestamp",
+          sortOrder: "desc",
+          page,
+          pageSize: DATASET_SCAN_PAGE_SIZE,
+        },
+        context,
       );
-      let reachedEnd = false;
-      let lastBatch: Array<Record<string, unknown>> = [];
-      for (const batch of batches) {
-        pagesRead += 1;
-        for (const dataset of batch) onDataset(dataset);
-        recordCount += batch.length;
-        lastBatch = batch;
-        if (batch.length < DATASET_SCAN_PAGE_SIZE) {
-          reachedEnd = true;
-          break;
-        }
-      }
-      if (!reachedEnd && cutoffMs !== undefined && lastBatch.length > 0) {
+      pagesRead += 1;
+      for (const dataset of batch) onDataset(dataset);
+      recordCount += batch.length;
+      const heapUsedMb = Math.round(process.memoryUsage().heapUsed / 1_048_576);
+      log("info", `dataset scan page=${page} records=${batch.length} heapUsedMB=${heapUsedMb}`);
+      if (batch.length < DATASET_SCAN_PAGE_SIZE) break;
+      if (cutoffMs !== undefined) {
         let newestMs = Number.NEGATIVE_INFINITY;
-        for (const dataset of lastBatch) {
+        for (const dataset of batch) {
           const ms = uploadedTimestampMs(dataset);
           if (ms !== undefined && ms > newestMs) newestMs = ms;
         }
         if (newestMs !== Number.NEGATIVE_INFINITY && newestMs < cutoffMs) {
-          reachedEnd = true;
           stoppedEarly = true;
+          break;
         }
       }
-      if (reachedEnd) break;
-      // Every page in the capped window was full: there may be more data.
-      if (lastPage >= DATASET_SCAN_MAX_PAGES) {
-        truncated = true;
-        break;
-      }
+      // The last allowed page was full: there may be more data.
+      if (page === DATASET_SCAN_MAX_PAGES) truncated = true;
     }
     return { recordCount, pagesRead, truncated, stoppedEarly };
   }

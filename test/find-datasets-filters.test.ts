@@ -55,8 +55,8 @@ test("project group + service are sent together so the API ANDs them", async () 
 
   assert.equal(result.status, "complete");
   if (result.status !== "complete") return;
-  // One short first page ends the scan: a single parallel window of 5 calls.
-  assert.equal(harness.searches.length, 5);
+  // One short first page ends the scan.
+  assert.equal(harness.searches.length, 1);
   for (const search of harness.searches) {
     assert.equal(search.projectGroupId, "group-1");
     assert.equal(search.serviceId, "service-1");
@@ -142,7 +142,7 @@ test("date-filtered scans stop paging once pages predate the cutoff", async () =
 
   assert.equal(result.status, "complete");
   if (result.status !== "complete") return;
-  // One window of 5 parallel calls; no second window is fetched.
+  // Page 5 predates the cutoff, so page 6 is never requested.
   assert.equal(harness.searches.length, 5);
   assert.equal(result.data.scan?.pagesRead, 5);
   assert.equal(result.data.scan?.datasetsScanned, 250);
@@ -170,8 +170,8 @@ test("scans keep paging while pages still hold fresh uploads", async () => {
 
   assert.equal(result.status, "complete");
   if (result.status !== "complete") return;
-  // Window 2 (pages 6-10) is fetched because page 5 is still fresh.
-  assert.equal(harness.searches.length, 10);
+  // Page 6 is fetched because page 5 is still fresh.
+  assert.equal(harness.searches.length, 6);
   assert.equal(result.data.scan?.pagesRead, 6);
   assert.equal(result.data.scan?.datasetsScanned, 252);
   assert.equal(result.data.scan?.stoppedEarly, false);
